@@ -5,10 +5,13 @@ mod animations;
 mod app;
 mod config;
 mod fs_engine;
+mod fs_watcher;
 mod glass_theme;
 mod preview;
 mod search;
 mod shell_dock;
+mod win_icons;
+mod win_shell;
 
 use app::GlassExplorerApp;
 use eframe::egui;

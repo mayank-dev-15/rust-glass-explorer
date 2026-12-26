@@ -2,8 +2,8 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows_sys::Win32::UI::Shell::{
-    SHFileOperationW, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE,
-    SHFILEOPSTRUCTW,
+    SHFileOperationW, ShellExecuteExW, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
+    FOF_SILENT, FO_DELETE, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHFILEOPSTRUCTW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -68,6 +68,25 @@ pub fn open_item(path: &Path) -> ActionResult {
         Ok(format!("Opened {}", path.display()))
     } else {
         Err(format!("Failed to open {} (code {})", path.display(), res as isize))
+    }
+}
+
+/// Opens the native Windows Properties dialog for a file or folder.
+pub fn show_properties_dialog(path: &Path) -> ActionResult {
+    let verb = to_wide_null("properties");
+    let file = to_wide_null(&path.to_string_lossy());
+    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    sei.fMask = SEE_MASK_INVOKEIDLIST;
+    sei.lpVerb = verb.as_ptr();
+    sei.lpFile = file.as_ptr();
+    sei.nShow = SW_SHOWNORMAL as i32;
+
+    let ok = unsafe { ShellExecuteExW(&mut sei) };
+    if ok != 0 {
+        Ok(format!("Opened properties for {}", path.display()))
+    } else {
+        Err(format!("Failed to open properties for {}", path.display()))
     }
 }
 

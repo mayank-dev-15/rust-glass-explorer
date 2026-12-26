@@ -11,14 +11,15 @@ use egui::{
 
 use crate::actions::{
     copy_path_to_clipboard, create_file, create_folder, delete_items, open_in_system_explorer,
-    open_item, open_terminal, open_with_dialog, paste_items, rename_item, ClipboardOp,
-    FileClipboard,
+    open_item, open_terminal, open_with_dialog, paste_items, rename_item, show_properties_dialog,
+    ClipboardOp, FileClipboard,
 };
 use crate::animations::{stagger_progress, Spring, SpringRect};
 use crate::config::{AppConfig, GlassPreset, SortBy, SortOrder, ViewMode};
 use crate::fs_engine::{
     enumerate_drives, format_bytes, sort_entries, DirLoader, DriveInfo, FileEntry,
 };
+use crate::fs_watcher::DirWatcher;
 use crate::glass_theme::{
     apply_egui_glass_style, apply_win32_dwm_glass, draw_glass_panel, draw_glow_pill,
     draw_storage_bar, GlassPalette, GlassStyle,
@@ -26,6 +27,7 @@ use crate::glass_theme::{
 use crate::preview::PreviewPane;
 use crate::search::{fuzzy_score, SearchEngine, SearchResult};
 use crate::shell_dock::{DockOutput, ShellDock};
+use crate::win_icons::WinIconCache;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneLocation {
@@ -293,6 +295,8 @@ pub struct GlassExplorerApp {
 
     // Shell Dock
     pub shell_dock: ShellDock,
+    pub icon_cache: WinIconCache,
+    pub watcher: DirWatcher,
     pub dwm_dirty: bool,
     pub last_frame_time: Instant,
 
@@ -372,6 +376,8 @@ impl GlassExplorerApp {
             palette_req_id: None,
             search_engine: SearchEngine::new(),
             shell_dock,
+            icon_cache: WinIconCache::new(),
+            watcher: DirWatcher::new(),
             glass_style,
             config,
             dwm_dirty: true,
@@ -526,6 +532,12 @@ impl GlassExplorerApp {
                     pane: self.active_pane,
                     name: "New Folder".to_string(),
                 };
+            } else if alt && i.key_pressed(Key::Enter) {
+                if let Some(idx) = self.panes[self.active_pane].active().focused_idx {
+                    if let Some(e) = self.panes[self.active_pane].active().entries.get(idx) {
+                        let _ = show_properties_dialog(&e.path);
+                    }
+                }
             } else if alt && i.key_pressed(Key::ArrowLeft) {
                 self.panes[self.active_pane].active_mut().go_back(
                     self.config.show_hidden,
@@ -876,6 +888,23 @@ impl eframe::App for GlassExplorerApp {
         // `?` Keyboard Shortcuts overlay
         if self.shortcuts_open {
             self.ui_shortcuts_overlay(ctx);
+        }
+
+        // Start Menu Glass overlay
+        self.shell_dock.ui_start_menu_overlay(ctx);
+
+        // Live directory change watcher for active pane
+        let active_dir = match &self.panes[self.active_pane].active().location {
+            PaneLocation::Dir(p) => Some(p.clone()),
+            PaneLocation::ThisPc => None,
+        };
+        self.watcher.watch(active_dir.as_deref());
+        if self.watcher.poll_changed() {
+            self.panes[self.active_pane].active_mut().load_current(
+                self.config.show_hidden,
+                self.config.sort_by,
+                self.config.sort_order,
+            );
         }
 
         if animating {
@@ -1506,13 +1535,26 @@ impl GlassExplorerApp {
                     let icon_col = entry_color(e);
                     let shift_x = (1.0 - reveal) * 10.0;
 
-                    ui.painter().text(
-                        Pos2::new(rect.min.x + 12.0 + shift_x, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        icon,
-                        egui::FontId::proportional(14.0),
-                        icon_col.gamma_multiply(reveal),
-                    );
+                    if let Some(tex) = self.icon_cache.get_icon(ui.ctx(), &e.path, e.is_dir()) {
+                        let icon_rect = Rect::from_center_size(
+                            Pos2::new(rect.min.x + 18.0 + shift_x, rect.center().y),
+                            Vec2::splat(16.0),
+                        );
+                        ui.painter().image(
+                            tex.id(),
+                            icon_rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::from_white_alpha(alpha),
+                        );
+                    } else {
+                        ui.painter().text(
+                            Pos2::new(rect.min.x + 12.0 + shift_x, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            icon,
+                            egui::FontId::proportional(14.0),
+                            icon_col.gamma_multiply(reveal),
+                        );
+                    }
                     ui.painter().text(
                         Pos2::new(rect.min.x + 36.0 + shift_x, rect.center().y),
                         egui::Align2::LEFT_CENTER,
@@ -1520,11 +1562,25 @@ impl GlassExplorerApp {
                         egui::FontId::proportional(13.0),
                         Color32::from_rgba_unmultiplied(238, 242, 249, alpha),
                     );
+                    let kind_label = if e.is_dir() {
+                        "Folder".to_string()
+                    } else if e.extension.is_empty() {
+                        "File".to_string()
+                    } else {
+                        e.extension.to_uppercase()
+                    };
                     ui.painter().text(
                         Pos2::new(rect.max.x - 195.0, rect.center().y),
                         egui::Align2::RIGHT_CENTER,
                         &e.modified_str,
                         egui::FontId::proportional(11.5),
+                        GlassPalette::TEXT_MUTED,
+                    );
+                    ui.painter().text(
+                        Pos2::new(rect.max.x - 105.0, rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        kind_label,
+                        egui::FontId::proportional(11.0),
                         GlassPalette::TEXT_MUTED,
                     );
                     ui.painter().text(
@@ -1724,6 +1780,10 @@ impl GlassExplorerApp {
             action = Some(ContextAction::PinBookmark(entry.name.clone(), entry.path.clone()));
             ui.close_menu();
         }
+        if ui.button("Properties (Alt+Enter)").clicked() {
+            action = Some(ContextAction::Properties(entry.path.clone()));
+            ui.close_menu();
+        }
         action
     }
 
@@ -1787,6 +1847,11 @@ impl GlassExplorerApp {
                 self.config.add_bookmark(name.clone(), path.clone());
                 self.shell_dock.pinned_folders.push((name, path));
                 self.set_toast("Pinned to Bookmarks", GlassPalette::ACCENT_EMERALD);
+            }
+            ContextAction::Properties(p) => {
+                if let Err(e) = show_properties_dialog(&p) {
+                    self.set_toast(e, GlassPalette::ACCENT_ROSE);
+                }
             }
         }
     }
@@ -2114,6 +2179,7 @@ enum ContextAction {
     OpenTerminal(PathBuf),
     Reveal(PathBuf),
     PinBookmark(String, PathBuf),
+    Properties(PathBuf),
 }
 
 fn entry_glyph(e: &FileEntry) -> &'static str {

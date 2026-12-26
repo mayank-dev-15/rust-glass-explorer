@@ -1,11 +1,17 @@
 //! Toggleable Standalone Glass Shell Dock with live clock, pinned apps, and Desktop mode.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
 
+use crate::actions::open_item;
 use crate::animations::Spring;
 use crate::glass_theme::{draw_glass_panel, draw_glow_pill, GlassPalette};
+use crate::win_shell::{
+    close_window, enumerate_running_windows, index_start_menu_apps, minimize_window,
+    toggle_focus_window, RunningWindow, StartMenuApp,
+};
 
 #[derive(Debug, Clone)]
 pub struct DockApp {
@@ -56,6 +62,11 @@ pub struct ShellDock {
     pub dock_expand_spring: Spring,
     pub last_clock_str: String,
     pub last_date_str: String,
+    pub running_windows: Vec<RunningWindow>,
+    pub start_apps: Vec<StartMenuApp>,
+    pub start_menu_open: bool,
+    pub start_query: String,
+    last_win_refresh: Instant,
 }
 
 impl ShellDock {
@@ -119,11 +130,20 @@ impl ShellDock {
             dock_expand_spring: Spring::smooth(0.0),
             last_clock_str: String::new(),
             last_date_str: String::new(),
+            running_windows: Vec::new(),
+            start_apps: index_start_menu_apps(),
+            start_menu_open: false,
+            start_query: String::new(),
+            last_win_refresh: Instant::now() - Duration::from_secs(2),
         }
     }
 
     pub fn step(&mut self, dt: f32) -> bool {
         self.refresh_clock();
+        if self.last_win_refresh.elapsed() >= Duration::from_millis(650) {
+            self.last_win_refresh = Instant::now();
+            self.running_windows = enumerate_running_windows("Rust-Glass Explorer");
+        }
         self.dock_expand_spring
             .set_target(if self.standalone_mode { 1.0 } else { 0.0 });
         let mut animating = self.dock_expand_spring.step(dt);
@@ -174,7 +194,7 @@ impl ShellDock {
         let mut out = DockOutput::None;
         let bar_h = if is_standalone { 62.0 } else { 50.0 };
         let avail = ui.available_rect_before_wrap();
-        let bar_w = (avail.width() - 24.0).clamp(320.0, 820.0);
+        let bar_w = (avail.width() - 24.0).clamp(360.0, 1180.0);
         let bar_rect = Rect::from_center_size(
             Pos2::new(avail.center().x, avail.min.y + bar_h * 0.5 + 4.0),
             Vec2::new(bar_w, bar_h),
@@ -192,6 +212,22 @@ impl ShellDock {
         let inner = bar_rect.shrink2(Vec2::new(14.0, 6.0));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
             ui.horizontal_centered(|ui| {
+                // Start Menu Glass Button
+                let start_btn = ui
+                    .selectable_label(
+                        self.start_menu_open,
+                        egui::RichText::new("❖ Start")
+                            .strong()
+                            .size(12.5)
+                            .color(GlassPalette::ACCENT_CYAN),
+                    )
+                    .on_hover_text("Start Menu Apps");
+                if start_btn.clicked() {
+                    self.start_menu_open = !self.start_menu_open;
+                }
+
+                ui.separator();
+
                 // Live Clock pill
                 ui.vertical(|ui| {
                     ui.add_space(2.0);
@@ -259,6 +295,40 @@ impl ShellDock {
                         } else {
                             out = DockOutput::LaunchApp(idx);
                         }
+                    }
+                }
+
+                // Live Running Windows Taskbar (EnumWindows)
+                if !self.running_windows.is_empty() {
+                    ui.separator();
+                    let max_wins = ((bar_w - 480.0).max(120.0) / 118.0) as usize;
+                    for win in self.running_windows.iter().take(max_wins.max(1).min(6)) {
+                        let short: String = win.title.chars().take(13).collect();
+                        let label = if win.minimized {
+                            format!("▫ {short}")
+                        } else {
+                            format!("▪ {short}")
+                        };
+                        let w_resp = ui
+                            .selectable_label(!win.minimized, egui::RichText::new(label).size(11.0))
+                            .on_hover_text(&win.title);
+                        if w_resp.clicked() {
+                            toggle_focus_window(win.hwnd, win.minimized);
+                        }
+                        w_resp.context_menu(|ui| {
+                            if ui.button("Focus / Restore").clicked() {
+                                toggle_focus_window(win.hwnd, win.minimized);
+                                ui.close_menu();
+                            }
+                            if ui.button("Minimize").clicked() {
+                                minimize_window(win.hwnd);
+                                ui.close_menu();
+                            }
+                            if ui.button("Close Window").clicked() {
+                                close_window(win.hwnd);
+                                ui.close_menu();
+                            }
+                        });
                     }
                 }
 
@@ -361,6 +431,85 @@ impl ShellDock {
         });
 
         out
+    }
+
+    pub fn ui_start_menu_overlay(&mut self, ctx: &egui::Context) {
+        if !self.start_menu_open {
+            return;
+        }
+        let mut launch_path: Option<PathBuf> = None;
+        let mut close_menu = false;
+
+        egui::Window::new("❖ Start Menu")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::LEFT_BOTTOM, Vec2::new(16.0, -76.0))
+            .fixed_size(Vec2::new(360.0, 420.0))
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| {
+                let rect = ui.available_rect_before_wrap();
+                draw_glass_panel(
+                    ui.painter(),
+                    rect,
+                    16,
+                    Color32::from_rgba_unmultiplied(12, 16, 26, 232),
+                    GlassPalette::RIM_LIGHT,
+                    true,
+                );
+                let inner = rect.shrink(12.0);
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Start Apps")
+                                .strong()
+                                .color(GlassPalette::ACCENT_CYAN),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("✕").clicked() {
+                                close_menu = true;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.start_query)
+                            .hint_text("Search installed Windows apps...")
+                            .desired_width(f32::INFINITY),
+                    );
+                    resp.request_focus();
+                    ui.add_space(6.0);
+                    let q = self.start_query.trim().to_lowercase();
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        let mut count = 0usize;
+                        for app in &self.start_apps {
+                            if !q.is_empty() && !app.name.to_lowercase().contains(&q) {
+                                continue;
+                            }
+                            if ui
+                                .add_sized(
+                                    [ui.available_width(), 28.0],
+                                    egui::Button::new(format!("▸  {}", app.name)),
+                                )
+                                .clicked()
+                            {
+                                launch_path = Some(app.path.clone());
+                                close_menu = true;
+                            }
+                            count += 1;
+                            if count >= 60 {
+                                break;
+                            }
+                        }
+                    });
+                });
+            });
+
+        if let Some(p) = launch_path {
+            let _ = open_item(&p);
+        }
+        if close_menu || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.start_menu_open = false;
+        }
     }
 }
 
