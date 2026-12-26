@@ -1,4 +1,5 @@
-//! Toggleable Standalone Glass Shell Dock with live clock, pinned apps, and Desktop mode.
+//! Glass Shell Dock with MacDesk-style 3-zone layout (Start/Pinned | Running Windows | System),
+//! live clock, Start Menu indexer, and two-step confirm Power Menu.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -7,7 +8,8 @@ use egui::{Color32, Pos2, Rect, Sense, Vec2};
 
 use crate::actions::open_item;
 use crate::animations::Spring;
-use crate::glass_theme::{draw_glass_panel, draw_glow_pill, GlassPalette};
+use crate::dynamic_island::IslandModeTarget;
+use crate::glass_theme::{draw_glass_panel, draw_glow_pill, draw_liquid_glass_panel, GlassPalette};
 use crate::win_shell::{
     close_window, enumerate_running_windows, index_start_menu_apps, minimize_window,
     toggle_focus_window, RunningWindow, StartMenuApp,
@@ -46,10 +48,64 @@ impl DockApp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerAction {
+    Lock,
+    Sleep,
+    Restart,
+    Shutdown,
+}
+
+impl PowerAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Lock => "Lock",
+            Self::Sleep => "Sleep",
+            Self::Restart => "Restart",
+            Self::Shutdown => "Shutdown",
+        }
+    }
+
+    pub fn needs_confirm(self) -> bool {
+        matches!(self, Self::Restart | Self::Shutdown)
+    }
+
+    pub fn execute(self) {
+        #[cfg(target_os = "windows")]
+        {
+            match self {
+                Self::Lock => {
+                    let _ = std::process::Command::new("rundll32.exe")
+                        .args(["user32.dll,LockWorkStation"])
+                        .spawn();
+                }
+                Self::Sleep => {
+                    let _ = std::process::Command::new("rundll32.exe")
+                        .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+                        .spawn();
+                }
+                Self::Restart => {
+                    let _ = std::process::Command::new("shutdown.exe")
+                        .args(["/r", "/t", "0"])
+                        .spawn();
+                }
+                Self::Shutdown => {
+                    let _ = std::process::Command::new("shutdown.exe")
+                        .args(["/s", "/t", "0"])
+                        .spawn();
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockOutput {
     None,
     OpenExplorer,
+    SwitchMode(IslandModeTarget),
     ToggleDesktopMode,
+    OpenQuickSearch,
+    OpenShellSettings,
     LaunchApp(usize),
     OpenPinnedPath(usize),
 }
@@ -66,6 +122,7 @@ pub struct ShellDock {
     pub start_apps: Vec<StartMenuApp>,
     pub start_menu_open: bool,
     pub start_query: String,
+    pub pending_power_confirm: Option<PowerAction>,
     last_win_refresh: Instant,
 }
 
@@ -74,17 +131,41 @@ impl ShellDock {
         let apps = vec![
             DockApp::new(
                 "explorer",
-                "Files",
+                "Files (Ctrl+1)",
                 "📁",
                 GlassPalette::ACCENT_CYAN,
-                "__internal_explorer__",
+                "__mode_files__",
+                vec![],
+            ),
+            DockApp::new(
+                "tasks",
+                "Tasks (Ctrl+2)",
+                "⚡",
+                GlassPalette::ACCENT_ROSE,
+                "__mode_tasks__",
+                vec![],
+            ),
+            DockApp::new(
+                "cleaner",
+                "Cleaner (Ctrl+3)",
+                "🧹",
+                GlassPalette::ACCENT_EMERALD,
+                "__mode_cleaner__",
+                vec![],
+            ),
+            DockApp::new(
+                "launchpad",
+                "Launchpad (Ctrl+4)",
+                "⊞",
+                GlassPalette::ACCENT_INDIGO,
+                "__mode_launchpad__",
                 vec![],
             ),
             DockApp::new(
                 "terminal",
                 "Terminal",
                 ">_",
-                GlassPalette::ACCENT_EMERALD,
+                GlassPalette::ACCENT_AMBER,
                 "powershell.exe",
                 vec!["-NoExit".into()],
             ),
@@ -92,37 +173,13 @@ impl ShellDock {
                 "notepad",
                 "Notepad",
                 "📝",
-                GlassPalette::ACCENT_INDIGO,
-                "notepad.exe",
-                vec![],
-            ),
-            DockApp::new(
-                "calc",
-                "Calc",
-                "∑",
-                GlassPalette::ACCENT_AMBER,
-                "calc.exe",
-                vec![],
-            ),
-            DockApp::new(
-                "taskmgr",
-                "Tasks",
-                "⚡",
-                GlassPalette::ACCENT_ROSE,
-                "taskmgr.exe",
-                vec![],
-            ),
-            DockApp::new(
-                "settings",
-                "Settings",
-                "⚙",
                 Color32::from_rgb(167, 139, 250),
-                "ms-settings:",
+                "notepad.exe",
                 vec![],
             ),
         ];
 
-        Self {
+        let mut dock = Self {
             apps,
             pinned_folders: Vec::new(),
             desktop_mode: false,
@@ -134,15 +191,18 @@ impl ShellDock {
             start_apps: index_start_menu_apps(),
             start_menu_open: false,
             start_query: String::new(),
+            pending_power_confirm: None,
             last_win_refresh: Instant::now() - Duration::from_secs(2),
-        }
+        };
+        dock.refresh_clock();
+        dock
     }
 
     pub fn step(&mut self, dt: f32) -> bool {
         self.refresh_clock();
-        if self.last_win_refresh.elapsed() >= Duration::from_millis(650) {
+        if self.last_win_refresh.elapsed() >= Duration::from_millis(700) {
             self.last_win_refresh = Instant::now();
-            self.running_windows = enumerate_running_windows("Rust-Glass Explorer");
+            self.running_windows = enumerate_running_windows("Rust-Glass Suite");
         }
         self.dock_expand_spring
             .set_target(if self.standalone_mode { 1.0 } else { 0.0 });
@@ -161,12 +221,11 @@ impl ShellDock {
         self.last_date_str = format!("{:04}-{:02}-{:02}", yr, mo, d);
     }
 
-    /// Launch a dock app by index.
     pub fn launch_app(&self, idx: usize) {
         let Some(app) = self.apps.get(idx) else {
             return;
         };
-        if app.command == "__internal_explorer__" {
+        if app.command.starts_with("__") {
             return;
         }
         #[cfg(target_os = "windows")]
@@ -189,88 +248,86 @@ impl ShellDock {
         }
     }
 
-    /// Render the compact floating glass dock bar (used both at bottom of Explorer and in Standalone Dock mode).
-    pub fn ui_dock_bar(&mut self, ui: &mut egui::Ui, is_standalone: bool) -> DockOutput {
+    /// Render the floating Liquid Glass 3-zone dock bar:
+    /// `[Start + Pinned Apps] | [Running Windows (EnumWindows)] | [System Controls + Clock]`.
+    pub fn ui_dock_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        is_standalone: bool,
+        active_mode: IslandModeTarget,
+    ) -> DockOutput {
         let mut out = DockOutput::None;
-        let bar_h = if is_standalone { 62.0 } else { 50.0 };
+        let bar_h = if is_standalone { 62.0 } else { 52.0 };
         let avail = ui.available_rect_before_wrap();
-        let bar_w = (avail.width() - 24.0).clamp(360.0, 1180.0);
+        let bar_w = (avail.width() - 20.0).clamp(380.0, 1280.0);
         let bar_rect = Rect::from_center_size(
-            Pos2::new(avail.center().x, avail.min.y + bar_h * 0.5 + 4.0),
+            Pos2::new(avail.center().x, avail.min.y + bar_h * 0.5 + 3.0),
             Vec2::new(bar_w, bar_h),
         );
 
-        draw_glass_panel(
+        draw_liquid_glass_panel(
             ui.painter(),
             bar_rect,
-            16,
-            Color32::from_rgba_unmultiplied(12, 16, 26, 210),
+            18,
+            Color32::from_rgba_unmultiplied(11, 15, 24, 214),
             GlassPalette::RIM_LIGHT,
-            true,
+            GlassPalette::ACCENT_CYAN,
+            if is_standalone { 1.0 } else { 0.65 },
         );
 
         let inner = bar_rect.shrink2(Vec2::new(14.0, 6.0));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
             ui.horizontal_centered(|ui| {
-                // Start Menu Glass Button
+                // Zone 1: Start Menu Button + Pinned Suite/Apps
                 let start_btn = ui
                     .selectable_label(
                         self.start_menu_open,
-                        egui::RichText::new("❖ Start")
+                        egui::RichText::new("Start")
                             .strong()
                             .size(12.5)
                             .color(GlassPalette::ACCENT_CYAN),
                     )
-                    .on_hover_text("Start Menu Apps");
+                    .on_hover_text("Start Menu & Power");
                 if start_btn.clicked() {
                     self.start_menu_open = !self.start_menu_open;
+                    self.pending_power_confirm = None;
                 }
 
                 ui.separator();
 
-                // Live Clock pill
-                ui.vertical(|ui| {
-                    ui.add_space(2.0);
-                    ui.label(
-                        egui::RichText::new(&self.last_clock_str)
-                            .monospace()
-                            .strong()
-                            .size(if is_standalone { 16.0 } else { 14.0 })
-                            .color(GlassPalette::TEXT_PRIMARY),
-                    );
-                    ui.label(
-                        egui::RichText::new(&self.last_date_str)
-                            .size(9.5)
-                            .color(GlassPalette::TEXT_MUTED),
-                    );
-                });
-
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(8.0);
-
-                // Pinned apps with spring magnification
                 for (idx, app) in self.apps.iter_mut().enumerate() {
-                    let base_size = if is_standalone { 40.0 } else { 34.0 };
+                    let base_size = if is_standalone { 38.0 } else { 32.0 };
                     let (rect, resp) =
-                        ui.allocate_exact_size(Vec2::new(base_size + 6.0, base_size), Sense::click());
+                        ui.allocate_exact_size(Vec2::new(base_size + 8.0, base_size), Sense::click());
                     let hovered = resp.hovered();
-                    app.scale_spring.set_target(if hovered { 1.24 } else { 1.0 });
+                    let is_active = matches!(
+                        (app.command.as_str(), active_mode),
+                        ("__mode_files__", IslandModeTarget::Files)
+                            | ("__mode_tasks__", IslandModeTarget::Tasks)
+                            | ("__mode_cleaner__", IslandModeTarget::Cleaner)
+                            | ("__mode_launchpad__", IslandModeTarget::Launchpad)
+                    );
+                    app.scale_spring.set_target(if hovered { 1.22 } else { 1.0 });
                     let s = app.scale_spring.value;
-                    let lift = (s - 1.0) * 14.0;
+                    let lift = (s - 1.0) * 12.0;
                     let icon_rect = Rect::from_center_size(
                         Pos2::new(rect.center().x, rect.center().y - lift),
                         Vec2::splat(base_size * s),
                     );
 
-                    if hovered {
-                        draw_glow_pill(ui.painter(), icon_rect, app.accent, 0.9);
+                    if hovered || is_active {
+                        draw_glow_pill(
+                            ui.painter(),
+                            icon_rect,
+                            app.accent,
+                            if hovered { 0.95 } else { 0.55 },
+                        );
                     } else {
                         draw_glass_panel(
                             ui.painter(),
                             icon_rect,
                             10,
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 12),
                             GlassPalette::RIM_SUBTLE,
                             false,
                         );
@@ -280,29 +337,43 @@ impl ShellDock {
                         icon_rect.center(),
                         egui::Align2::CENTER_CENTER,
                         &app.glyph,
-                        egui::FontId::proportional(15.0 * s),
-                        if hovered {
+                        egui::FontId::proportional(14.5 * s),
+                        if hovered || is_active {
                             Color32::WHITE
                         } else {
                             app.accent
                         },
                     );
 
-                    let clicked = resp.on_hover_text(&app.label).clicked();
-                    if clicked {
-                        if app.command == "__internal_explorer__" {
-                            out = DockOutput::OpenExplorer;
-                        } else {
-                            out = DockOutput::LaunchApp(idx);
-                        }
+                    // Active dot indicator under running/active suite mode
+                    if is_active {
+                        ui.painter().circle_filled(
+                            Pos2::new(rect.center().x, rect.max.y + 1.5),
+                            2.2,
+                            app.accent,
+                        );
+                    }
+
+                    if resp.on_hover_text(&app.label).clicked() {
+                        out = match app.command.as_str() {
+                            "__mode_files__" | "__internal_explorer__" => {
+                                DockOutput::SwitchMode(IslandModeTarget::Files)
+                            }
+                            "__mode_tasks__" => DockOutput::SwitchMode(IslandModeTarget::Tasks),
+                            "__mode_cleaner__" => DockOutput::SwitchMode(IslandModeTarget::Cleaner),
+                            "__mode_launchpad__" => {
+                                DockOutput::SwitchMode(IslandModeTarget::Launchpad)
+                            }
+                            _ => DockOutput::LaunchApp(idx),
+                        };
                     }
                 }
 
-                // Live Running Windows Taskbar (EnumWindows)
+                // Zone 2: Live Running Windows Taskbar (EnumWindows)
                 if !self.running_windows.is_empty() {
                     ui.separator();
-                    let max_wins = ((bar_w - 480.0).max(120.0) / 118.0) as usize;
-                    for win in self.running_windows.iter().take(max_wins.max(1).min(6)) {
+                    let max_wins = ((bar_w - 560.0).max(120.0) / 124.0) as usize;
+                    for win in self.running_windows.iter().take(max_wins.clamp(1, 6)) {
                         let short: String = win.title.chars().take(13).collect();
                         let label = if win.minimized {
                             format!("▫ {short}")
@@ -332,172 +403,223 @@ impl ShellDock {
                     }
                 }
 
+                // Zone 3: System Tools & Live Clock
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.vertical(|ui| {
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new(&self.last_clock_str)
+                                .monospace()
+                                .strong()
+                                .size(if is_standalone { 14.5 } else { 13.0 })
+                                .color(GlassPalette::TEXT_PRIMARY),
+                        );
+                        ui.label(
+                            egui::RichText::new(&self.last_date_str)
+                                .size(9.5)
+                                .color(GlassPalette::TEXT_MUTED),
+                        );
+                    });
+
+                    ui.separator();
+
+                    if ui
+                        .button(egui::RichText::new("Settings").size(11.0))
+                        .on_hover_text("Shell Settings & Winlogon Guide")
+                        .clicked()
+                    {
+                        out = DockOutput::OpenShellSettings;
+                    }
+
                     let desktop_btn = ui.selectable_label(
                         self.desktop_mode,
-                        egui::RichText::new(if self.desktop_mode {
-                            "🖥 Desktop On"
-                        } else {
-                            "🖥 Desktop"
-                        })
-                        .size(11.5),
+                        egui::RichText::new(if self.desktop_mode { "Desktop On" } else { "Desktop" })
+                            .size(11.0),
                     );
-                    if desktop_btn.clicked() {
+                    if desktop_btn.on_hover_text("Desktop Shell Mode (Ctrl+5)").clicked() {
                         out = DockOutput::ToggleDesktopMode;
                     }
 
                     if is_standalone {
                         if ui
-                            .button(egui::RichText::new("⤢ Explorer").size(11.5))
+                            .button(egui::RichText::new("Explorer").size(11.0))
                             .clicked()
                         {
                             out = DockOutput::OpenExplorer;
                         }
                     }
-                });
-            });
-        });
 
-        out
-    }
-
-    /// Render the full Standalone Glass Shell / Desktop overlay mode.
-    pub fn ui_desktop_shell(&mut self, ui: &mut egui::Ui) -> DockOutput {
-        let mut out = DockOutput::None;
-        let avail = ui.available_rect_before_wrap();
-
-        // Ambient clock hero in center-top
-        let hero_rect = Rect::from_center_size(
-            Pos2::new(avail.center().x, avail.min.y + 100.0),
-            Vec2::new(360.0, 120.0),
-        );
-        draw_glass_panel(
-            ui.painter(),
-            hero_rect,
-            18,
-            Color32::from_rgba_unmultiplied(12, 16, 26, 170),
-            GlassPalette::RIM_LIGHT,
-            true,
-        );
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(hero_rect.shrink(14.0)), |ui| {
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    egui::RichText::new(&self.last_clock_str)
-                        .monospace()
-                        .strong()
-                        .size(44.0)
-                        .color(GlassPalette::TEXT_PRIMARY),
-                );
-                ui.label(
-                    egui::RichText::new(format!("{}  •  Rust-Glass Desktop Shell", self.last_date_str))
-                        .size(12.5)
-                        .color(GlassPalette::ACCENT_CYAN),
-                );
-            });
-        });
-
-        // Pinned folders grid in middle
-        if !self.pinned_folders.is_empty() {
-            let grid_rect = Rect::from_center_size(
-                Pos2::new(avail.center().x, avail.center().y),
-                Vec2::new((avail.width() - 80.0).min(680.0), 180.0),
-            );
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (idx, (name, path)) in self.pinned_folders.iter().enumerate() {
-                        let btn = ui.add_sized(
-                            [150.0, 56.0],
-                            egui::Button::new(format!("📂 {}", name))
-                                .fill(Color32::from_rgba_unmultiplied(20, 26, 40, 180)),
-                        );
-                        if btn.on_hover_text(path.display().to_string()).clicked() {
-                            out = DockOutput::OpenPinnedPath(idx);
-                        }
+                    if ui
+                        .button(egui::RichText::new("Find").size(11.0).color(GlassPalette::ACCENT_CYAN))
+                        .on_hover_text("Instant Search & Commands (Ctrl+K)")
+                        .clicked()
+                    {
+                        out = DockOutput::OpenQuickSearch;
                     }
                 });
             });
-        }
-
-        // Bottom dock bar
-        let dock_area = Rect::from_min_max(
-            Pos2::new(avail.min.x, avail.max.y - 78.0),
-            avail.max,
-        );
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(dock_area), |ui| {
-            let dock_out = self.ui_dock_bar(ui, true);
-            if dock_out != DockOutput::None {
-                out = dock_out;
-            }
         });
 
         out
     }
 
-    pub fn ui_start_menu_overlay(&mut self, ctx: &egui::Context) {
+    /// Render the floating Liquid Glass Start Menu overlay with app search & safe two-step Power Menu.
+    pub fn ui_start_menu_overlay(&mut self, ctx: &egui::Context) -> DockOutput {
+        let mut out = DockOutput::None;
         if !self.start_menu_open {
-            return;
+            return out;
         }
         let mut launch_path: Option<PathBuf> = None;
         let mut close_menu = false;
 
-        egui::Window::new("❖ Start Menu")
+        egui::Window::new("Start Menu")
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::LEFT_BOTTOM, Vec2::new(16.0, -76.0))
-            .fixed_size(Vec2::new(360.0, 420.0))
+            .fixed_size(Vec2::new(380.0, 448.0))
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
-                draw_glass_panel(
+                draw_liquid_glass_panel(
                     ui.painter(),
                     rect,
-                    16,
-                    Color32::from_rgba_unmultiplied(12, 16, 26, 232),
+                    18,
+                    Color32::from_rgba_unmultiplied(12, 16, 26, 236),
                     GlassPalette::RIM_LIGHT,
-                    true,
+                    GlassPalette::ACCENT_CYAN,
+                    1.0,
                 );
-                let inner = rect.shrink(12.0);
+                let inner = rect.shrink(14.0);
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new("Start Apps")
+                            egui::RichText::new("Rust-Glass Start")
                                 .strong()
+                                .size(13.5)
                                 .color(GlassPalette::ACCENT_CYAN),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("✕").clicked() {
+                            if ui.small_button("×").clicked() {
+                                close_menu = true;
+                            }
+                            if ui.small_button("Launchpad").clicked() {
+                                out = DockOutput::SwitchMode(IslandModeTarget::Launchpad);
                                 close_menu = true;
                             }
                         });
                     });
-                    ui.add_space(4.0);
+
+                    ui.add_space(6.0);
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.start_query)
                             .hint_text("Search installed Windows apps...")
                             .desired_width(f32::INFINITY),
                     );
                     resp.request_focus();
+
+                    // Quick Suite Shortcuts strip
                     ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Files").clicked() {
+                            out = DockOutput::SwitchMode(IslandModeTarget::Files);
+                            close_menu = true;
+                        }
+                        if ui.small_button("Tasks").clicked() {
+                            out = DockOutput::SwitchMode(IslandModeTarget::Tasks);
+                            close_menu = true;
+                        }
+                        if ui.small_button("Cleaner").clicked() {
+                            out = DockOutput::SwitchMode(IslandModeTarget::Cleaner);
+                            close_menu = true;
+                        }
+                        if ui.small_button("Shell Settings").clicked() {
+                            out = DockOutput::OpenShellSettings;
+                            close_menu = true;
+                        }
+                    });
+
+                    ui.add_space(6.0);
+                    ui.separator();
+
                     let q = self.start_query.trim().to_lowercase();
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        let mut count = 0usize;
-                        for app in &self.start_apps {
-                            if !q.is_empty() && !app.name.to_lowercase().contains(&q) {
-                                continue;
+                    let list_h = (ui.available_height() - 48.0).max(120.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(list_h)
+                        .show(ui, |ui| {
+                            let mut count = 0usize;
+                            for app in &self.start_apps {
+                                if !q.is_empty() && !app.name.to_lowercase().contains(&q) {
+                                    continue;
+                                }
+                                if ui
+                                    .add_sized(
+                                        [ui.available_width(), 28.0],
+                                        egui::Button::new(format!("▸  {}", app.name)),
+                                    )
+                                    .clicked()
+                                {
+                                    launch_path = Some(app.path.clone());
+                                    close_menu = true;
+                                }
+                                count += 1;
+                                if count >= 80 {
+                                    break;
+                                }
                             }
+                            if count == 0 {
+                                ui.label(
+                                    egui::RichText::new("No matching apps found")
+                                        .color(GlassPalette::TEXT_MUTED),
+                                );
+                            }
+                        });
+
+                    // Footer Power Controls with two-step confirm for Restart / Shutdown
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if let Some(pending) = self.pending_power_confirm {
+                            ui.label(
+                                egui::RichText::new(format!("Confirm {}?", pending.label()))
+                                    .color(GlassPalette::ACCENT_ROSE)
+                                    .strong()
+                                    .size(11.5),
+                            );
                             if ui
-                                .add_sized(
-                                    [ui.available_width(), 28.0],
-                                    egui::Button::new(format!("▸  {}", app.name)),
+                                .button(
+                                    egui::RichText::new("Yes")
+                                        .color(GlassPalette::ACCENT_ROSE)
+                                        .strong(),
                                 )
                                 .clicked()
                             {
-                                launch_path = Some(app.path.clone());
+                                pending.execute();
+                                self.pending_power_confirm = None;
                                 close_menu = true;
                             }
-                            count += 1;
-                            if count >= 60 {
-                                break;
+                            if ui.button("Cancel").clicked() {
+                                self.pending_power_confirm = None;
+                            }
+                        } else {
+                            for act in [
+                                PowerAction::Lock,
+                                PowerAction::Sleep,
+                                PowerAction::Restart,
+                                PowerAction::Shutdown,
+                            ] {
+                                let label = act.label();
+                                let text = if act.needs_confirm() {
+                                    egui::RichText::new(label).size(11.0).color(GlassPalette::TEXT_SECONDARY)
+                                } else {
+                                    egui::RichText::new(label).size(11.0)
+                                };
+                                if ui.small_button(text).clicked() {
+                                    if act.needs_confirm() {
+                                        self.pending_power_confirm = Some(act);
+                                    } else {
+                                        act.execute();
+                                        close_menu = true;
+                                    }
+                                }
                             }
                         }
                     });
@@ -509,7 +631,9 @@ impl ShellDock {
         }
         if close_menu || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.start_menu_open = false;
+            self.pending_power_confirm = None;
         }
+        out
     }
 }
 

@@ -40,6 +40,13 @@ pub enum PreviewContent {
         byte_len: u64,
         hex_head: String,
     },
+    Archive {
+        byte_len: u64,
+        entry_count: usize,
+        total_uncompressed: u64,
+        comment: String,
+        preview_items: Vec<(String, bool, u64, String)>,
+    },
     Error(String),
 }
 
@@ -130,6 +137,10 @@ impl PreviewPane {
         }
 
         animating
+    }
+
+    pub fn current_path(&self) -> Option<&Path> {
+        self.current_path.as_deref()
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
@@ -318,6 +329,73 @@ impl PreviewPane {
                             .color(GlassPalette::TEXT_PRIMARY),
                     );
                 }
+                PreviewContent::Archive {
+                    byte_len,
+                    entry_count,
+                    total_uncompressed,
+                    comment,
+                    preview_items,
+                } => {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Archive  •  {} entries  •  {} → {} uncompressed",
+                            entry_count,
+                            format_bytes(*byte_len),
+                            format_bytes(*total_uncompressed)
+                        ))
+                        .color(GlassPalette::ACCENT_INDIGO)
+                        .size(12.0),
+                    );
+                    if !comment.is_empty() {
+                        ui.label(
+                            egui::RichText::new(comment)
+                                .size(11.0)
+                                .color(GlassPalette::TEXT_MUTED),
+                        );
+                    }
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for (item_path, is_dir, size, method) in preview_items {
+                                ui.horizontal(|ui| {
+                                    let icon = if *is_dir { "📁" } else { "📄" };
+                                    ui.label(
+                                        egui::RichText::new(format!("{} {}", icon, item_path))
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(GlassPalette::TEXT_PRIMARY),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{}  {}",
+                                                    format_bytes(*size),
+                                                    method
+                                                ))
+                                                .monospace()
+                                                .size(10.5)
+                                                .color(GlassPalette::TEXT_MUTED),
+                                            );
+                                        },
+                                    );
+                                });
+                            }
+                            if *entry_count > preview_items.len() {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "... and {} more entries (press Enter to browse inline)",
+                                        entry_count - preview_items.len()
+                                    ))
+                                    .size(11.0)
+                                    .color(GlassPalette::TEXT_MUTED),
+                                );
+                            }
+                        });
+                }
                 PreviewContent::Error(err) => {
                     ui.label(
                         egui::RichText::new(format!("Preview unavailable: {}", err))
@@ -327,6 +405,101 @@ impl PreviewPane {
                 }
             }
         });
+    }
+
+    /// Render a floating Quick Look (`Space`) modal preview over the active window.
+    pub fn ui_quick_look(&mut self, ctx: &egui::Context, open: &mut bool) {
+        if !*open {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        let size = Vec2::new(
+            (screen.width() * 0.68).clamp(480.0, 920.0),
+            (screen.height() * 0.72).clamp(360.0, 680.0),
+        );
+
+        let title = self
+            .current_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| format!("Quick Look — {}", n.to_string_lossy()))
+            .unwrap_or_else(|| "Quick Look".to_string());
+
+        // Dim backdrop behind Quick Look
+        egui::Area::new(egui::Id::new("quick_look_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (_, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter().rect_filled(
+                    screen,
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(4, 6, 12, 140),
+                );
+                if resp.clicked() {
+                    *open = false;
+                }
+            });
+
+        let mut close_clicked = false;
+        let mut open_external = false;
+        let path_for_open = self.current_path.clone();
+
+        egui::Window::new(title)
+            .id(egui::Id::new("quick_look_modal"))
+            .collapsible(false)
+            .resizable(true)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(size)
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| {
+                let rect = ui.available_rect_before_wrap();
+                draw_glass_panel(
+                    ui.painter(),
+                    rect,
+                    16,
+                    Color32::from_rgba_unmultiplied(12, 16, 26, 240),
+                    GlassPalette::ACCENT_CYAN,
+                    true,
+                );
+                let inner = rect.shrink(14.0);
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Quick Look")
+                                .strong()
+                                .size(13.0)
+                                .color(GlassPalette::ACCENT_CYAN),
+                        );
+                        ui.label(
+                            egui::RichText::new("Space / Esc to close")
+                                .size(11.0)
+                                .color(GlassPalette::TEXT_MUTED),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Close").clicked() {
+                                close_clicked = true;
+                            }
+                            if path_for_open.is_some()
+                                && ui.small_button("Open").clicked()
+                            {
+                                open_external = true;
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    self.ui(ui);
+                });
+            });
+
+        if open_external {
+            if let Some(p) = path_for_open {
+                let _ = crate::actions::open_item(&p);
+            }
+        }
+        if close_clicked {
+            *open = false;
+        }
     }
 }
 
@@ -391,6 +564,31 @@ fn load_preview_sync(path: &Path) -> PreviewContent {
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_uppercase())
         .unwrap_or_default();
+
+    if crate::archive::is_archive_path(path) {
+        if let Ok(info) = crate::archive::list_archive(path) {
+            let preview_items = info
+                .entries
+                .iter()
+                .take(120)
+                .map(|e| {
+                    (
+                        e.path.clone(),
+                        e.is_dir,
+                        e.uncompressed_size,
+                        crate::archive::compression_method_label(e.method).to_string(),
+                    )
+                })
+                .collect();
+            return PreviewContent::Archive {
+                byte_len,
+                entry_count: info.entries.len(),
+                total_uncompressed: info.total_uncompressed,
+                comment: info.comment,
+                preview_items,
+            };
+        }
+    }
 
     let is_image = matches!(
         ext.as_str(),

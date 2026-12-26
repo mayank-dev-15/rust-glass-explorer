@@ -1,4 +1,5 @@
-//! Real Windows Shell integration: `EnumWindows` running-window taskbar & Start Menu indexer.
+//! Real Windows Shell integration: `EnumWindows` running-window taskbar, Start Menu indexer,
+//! and read-only Winlogon shell inspection.
 
 use std::path::PathBuf;
 
@@ -8,6 +9,114 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PostMessageW, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
     WM_CLOSE, WS_EX_TOOLWINDOW,
 };
+
+#[derive(Debug, Clone)]
+pub struct WinlogonShellStatus {
+    pub hkcu_shell: Option<String>,
+    pub hklm_shell: Option<String>,
+    pub current_exe: PathBuf,
+    pub exe_exists: bool,
+}
+
+impl WinlogonShellStatus {
+    pub fn effective_shell(&self) -> &str {
+        self.hkcu_shell
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or(self.hklm_shell.as_deref())
+            .unwrap_or("explorer.exe")
+    }
+
+    pub fn is_custom_shell(&self) -> bool {
+        !self.effective_shell().eq_ignore_ascii_case("explorer.exe")
+    }
+}
+
+/// Reads the current Winlogon `Shell` registry values (READ-ONLY — never modifies registry).
+pub fn read_winlogon_shell_status() -> WinlogonShellStatus {
+    let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rust-glass-explorer.exe"));
+    let exe_exists = current_exe.exists();
+
+    #[cfg(target_os = "windows")]
+    let (hkcu_shell, hklm_shell) = (
+        read_reg_sz_hkcu(r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon", "Shell"),
+        read_reg_sz_hklm(r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon", "Shell"),
+    );
+
+    #[cfg(not(target_os = "windows"))]
+    let (hkcu_shell, hklm_shell) = (None, None);
+
+    WinlogonShellStatus {
+        hkcu_shell,
+        hklm_shell,
+        current_exe,
+        exe_exists,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_reg_sz(root: windows_sys::Win32::System::Registry::HKEY, subkey: &str, value_name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_EXPAND_SZ, REG_SZ,
+    };
+
+    let subkey_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let val_w: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey: HKEY = std::ptr::null_mut();
+
+    unsafe {
+        if RegOpenKeyExW(root, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return None;
+        }
+        let mut reg_type: u32 = 0;
+        let mut byte_len: u32 = 0;
+        let rc_size = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            std::ptr::null_mut(),
+            &mut byte_len,
+        );
+        if rc_size != 0 || byte_len == 0 || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ) {
+            RegCloseKey(hkey);
+            return None;
+        }
+        let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+        let rc_data = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            buf.as_mut_ptr() as *mut u8,
+            &mut byte_len,
+        );
+        RegCloseKey(hkey);
+        if rc_data != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..end]))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_reg_sz_hkcu(subkey: &str, value_name: &str) -> Option<String> {
+    read_reg_sz(
+        windows_sys::Win32::System::Registry::HKEY_CURRENT_USER,
+        subkey,
+        value_name,
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn read_reg_sz_hklm(subkey: &str, value_name: &str) -> Option<String> {
+    read_reg_sz(
+        windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+        subkey,
+        value_name,
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct RunningWindow {
