@@ -635,20 +635,19 @@ fn load_preview_sync(path: &Path) -> PreviewContent {
         }
     }
 
-    let hex_head = buf
-        .iter()
-        .take(48)
-        .enumerate()
-        .map(|(i, b)| {
-            if i > 0 && i % 16 == 0 {
-                format!("\n{:02X}", b)
-            } else if i > 0 {
-                format!(" {:02X}", b)
-            } else {
-                format!("{:02X}", b)
+    let mut hex_head = String::new();
+    for (row_idx, chunk) in buf.iter().take(64).copied().collect::<Vec<u8>>().chunks(8).enumerate() {
+        if row_idx > 0 {
+            hex_head.push('\n');
+        }
+        hex_head.push_str(&format!("{:04X}: ", row_idx * 8));
+        for (i, b) in chunk.iter().enumerate() {
+            if i > 0 {
+                hex_head.push(' ');
             }
-        })
-        .collect::<String>();
+            hex_head.push_str(&format!("{:02X}", b));
+        }
+    }
 
     PreviewContent::Binary { byte_len, hex_head }
 }

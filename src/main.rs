@@ -11,12 +11,14 @@ mod dynamic_island;
 mod fs_engine;
 mod fs_watcher;
 mod glass_theme;
+mod icons;
 mod index_search;
 mod preview;
 mod search;
 mod shell_dock;
 mod task_manager;
 mod win_icons;
+mod win_ops;
 mod win_shell;
 
 use app::{GlassExplorerApp, StartupOptions, SuiteMode};
@@ -69,10 +71,10 @@ fn main() -> eframe::Result<()> {
     };
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Rust-Glass Suite")
-        .with_transparent(true)
-        .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([480.0, 80.0]);
+        .with_title("RustShell")
+        .with_transparent(startup.start_desktop_shell || startup.start_standalone_dock)
+        .with_inner_size([1100.0, 660.0])
+        .with_min_inner_size([720.0, 440.0]);
 
     if startup.start_desktop_shell {
         viewport = viewport.with_decorations(false).with_maximized(true);

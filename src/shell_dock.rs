@@ -9,7 +9,8 @@ use egui::{Color32, Pos2, Rect, Sense, Vec2};
 use crate::actions::open_item;
 use crate::animations::Spring;
 use crate::dynamic_island::IslandModeTarget;
-use crate::glass_theme::{draw_glass_panel, draw_glow_pill, draw_liquid_glass_panel, GlassPalette};
+use crate::glass_theme::{draw_glass_panel, draw_liquid_glass_panel, GlassPalette};
+use crate::icons::{icon_button, Icon};
 use crate::win_shell::{
     close_window, enumerate_running_windows, index_start_menu_apps, minimize_window,
     toggle_focus_window, RunningWindow, StartMenuApp,
@@ -202,7 +203,7 @@ impl ShellDock {
         self.refresh_clock();
         if self.last_win_refresh.elapsed() >= Duration::from_millis(700) {
             self.last_win_refresh = Instant::now();
-            self.running_windows = enumerate_running_windows("Rust-Glass Suite");
+            self.running_windows = enumerate_running_windows("RustShell");
         }
         self.dock_expand_spring
             .set_target(if self.standalone_mode { 1.0 } else { 0.0 });
@@ -257,38 +258,22 @@ impl ShellDock {
         active_mode: IslandModeTarget,
     ) -> DockOutput {
         let mut out = DockOutput::None;
-        let bar_h = if is_standalone { 62.0 } else { 52.0 };
+        let bar_h = if is_standalone { 46.0 } else { 40.0 };
         let avail = ui.available_rect_before_wrap();
-        let bar_w = (avail.width() - 20.0).clamp(380.0, 1280.0);
-        let bar_rect = Rect::from_center_size(
-            Pos2::new(avail.center().x, avail.min.y + bar_h * 0.5 + 3.0),
-            Vec2::new(bar_w, bar_h),
+        let bar_rect = Rect::from_min_size(avail.min, Vec2::new(avail.width(), bar_h));
+
+        ui.painter().rect_filled(bar_rect, egui::CornerRadius::ZERO, Color32::from_rgb(20, 20, 24));
+        ui.painter().line_segment(
+            [Pos2::new(bar_rect.min.x, bar_rect.min.y), Pos2::new(bar_rect.max.x, bar_rect.min.y)],
+            egui::Stroke::new(1.0_f32, GlassPalette::DIVIDER),
         );
 
-        draw_liquid_glass_panel(
-            ui.painter(),
-            bar_rect,
-            18,
-            Color32::from_rgba_unmultiplied(11, 15, 24, 214),
-            GlassPalette::RIM_LIGHT,
-            GlassPalette::ACCENT_CYAN,
-            if is_standalone { 1.0 } else { 0.65 },
-        );
-
-        let inner = bar_rect.shrink2(Vec2::new(14.0, 6.0));
+        let inner = bar_rect.shrink2(Vec2::new(10.0, 3.0));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
             ui.horizontal_centered(|ui| {
-                // Zone 1: Start Menu Button + Pinned Suite/Apps
-                let start_btn = ui
-                    .selectable_label(
-                        self.start_menu_open,
-                        egui::RichText::new("Start")
-                            .strong()
-                            .size(12.5)
-                            .color(GlassPalette::ACCENT_CYAN),
-                    )
-                    .on_hover_text("Start Menu & Power");
-                if start_btn.clicked() {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                // Zone 1: Crisp WinRust Start button
+                if icon_button(ui, Icon::Start, 32.0, self.start_menu_open, "Start Menu & Power").clicked() {
                     self.start_menu_open = !self.start_menu_open;
                     self.pending_power_confirm = None;
                 }
@@ -296,10 +281,6 @@ impl ShellDock {
                 ui.separator();
 
                 for (idx, app) in self.apps.iter_mut().enumerate() {
-                    let base_size = if is_standalone { 38.0 } else { 32.0 };
-                    let (rect, resp) =
-                        ui.allocate_exact_size(Vec2::new(base_size + 8.0, base_size), Sense::click());
-                    let hovered = resp.hovered();
                     let is_active = matches!(
                         (app.command.as_str(), active_mode),
                         ("__mode_files__", IslandModeTarget::Files)
@@ -307,54 +288,23 @@ impl ShellDock {
                             | ("__mode_cleaner__", IslandModeTarget::Cleaner)
                             | ("__mode_launchpad__", IslandModeTarget::Launchpad)
                     );
-                    app.scale_spring.set_target(if hovered { 1.22 } else { 1.0 });
-                    let s = app.scale_spring.value;
-                    let lift = (s - 1.0) * 12.0;
-                    let icon_rect = Rect::from_center_size(
-                        Pos2::new(rect.center().x, rect.center().y - lift),
-                        Vec2::splat(base_size * s),
-                    );
-
-                    if hovered || is_active {
-                        draw_glow_pill(
-                            ui.painter(),
-                            icon_rect,
-                            app.accent,
-                            if hovered { 0.95 } else { 0.55 },
-                        );
-                    } else {
-                        draw_glass_panel(
-                            ui.painter(),
-                            icon_rect,
-                            10,
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 12),
-                            GlassPalette::RIM_SUBTLE,
-                            false,
-                        );
-                    }
-
-                    ui.painter().text(
-                        icon_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        &app.glyph,
-                        egui::FontId::proportional(14.5 * s),
-                        if hovered || is_active {
-                            Color32::WHITE
-                        } else {
-                            app.accent
-                        },
-                    );
-
-                    // Active dot indicator under running/active suite mode
+                    let ic = match app.command.as_str() {
+                        "__mode_files__" | "__internal_explorer__" => Icon::Folder,
+                        "__mode_tasks__" => Icon::Tasks,
+                        "__mode_cleaner__" => Icon::Cleaner,
+                        "__mode_launchpad__" => Icon::Apps,
+                        "powershell.exe" => Icon::Terminal,
+                        "notepad.exe" => Icon::Documents,
+                        _ => Icon::Settings,
+                    };
+                    let resp = icon_button(ui, ic, 32.0, is_active, &app.label);
                     if is_active {
-                        ui.painter().circle_filled(
-                            Pos2::new(rect.center().x, rect.max.y + 1.5),
-                            2.2,
-                            app.accent,
+                        ui.painter().line_segment(
+                            [Pos2::new(resp.rect.min.x + 8.0, resp.rect.max.y - 1.0), Pos2::new(resp.rect.max.x - 8.0, resp.rect.max.y - 1.0)],
+                            egui::Stroke::new(2.0_f32, GlassPalette::ACCENT_BLUE),
                         );
                     }
-
-                    if resp.on_hover_text(&app.label).clicked() {
+                    if resp.clicked() {
                         out = match app.command.as_str() {
                             "__mode_files__" | "__internal_explorer__" => {
                                 DockOutput::SwitchMode(IslandModeTarget::Files)
@@ -372,16 +322,11 @@ impl ShellDock {
                 // Zone 2: Live Running Windows Taskbar (EnumWindows)
                 if !self.running_windows.is_empty() {
                     ui.separator();
-                    let max_wins = ((bar_w - 560.0).max(120.0) / 124.0) as usize;
-                    for win in self.running_windows.iter().take(max_wins.clamp(1, 6)) {
+                    let max_wins = ((bar_rect.width() - 420.0).max(120.0) / 118.0) as usize;
+                    for win in self.running_windows.iter().take(max_wins.clamp(1, 5)) {
                         let short: String = win.title.chars().take(13).collect();
-                        let label = if win.minimized {
-                            format!("▫ {short}")
-                        } else {
-                            format!("▪ {short}")
-                        };
                         let w_resp = ui
-                            .selectable_label(!win.minimized, egui::RichText::new(label).size(11.0))
+                            .selectable_label(!win.minimized, egui::RichText::new(short).size(11.5))
                             .on_hover_text(&win.title);
                         if w_resp.clicked() {
                             toggle_focus_window(win.hwnd, win.minimized);

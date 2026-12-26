@@ -40,6 +40,8 @@ use crate::glass_theme::{
     draw_glass_panel, draw_glow_pill, draw_liquid_glass_panel, draw_ring_gauge, draw_sparkline,
     draw_storage_bar, GlassPalette, GlassStyle,
 };
+use crate::icons::{draw_icon, icon_button, icon_label_button, Icon};
+use crate::win_ops::quick_access_folders;
 use crate::index_search::{default_index_roots, FileIndex, IndexQueryResult};
 use crate::preview::PreviewPane;
 use crate::search::{fuzzy_score, SearchEngine, SearchResult};
@@ -1482,7 +1484,11 @@ impl GlassExplorerApp {
 
 impl eframe::App for GlassExplorerApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0, 0.0, 0.0, 0.0]
+        if self.suite_mode == SuiteMode::Desktop || self.shell_dock.standalone_mode {
+            [0.0, 0.0, 0.0, 0.0]
+        } else {
+            [20.0 / 255.0, 20.0 / 255.0, 22.0 / 255.0, 1.0]
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1792,26 +1798,7 @@ impl eframe::App for GlassExplorerApp {
                 SuiteMode::Desktop => unreachable!(),
             }
 
-            // Floating Dynamic Island pill above top toolbar edge
-            let m = &self.task_snapshot.metrics;
-            const GB: f64 = 1024.0 * 1024.0 * 1024.0;
-            let telemetry = IslandTelemetry {
-                cpu_percent: m.cpu_percent,
-                ram_percent: m.ram_percent,
-                ram_used_gb: (m.ram_used_bytes as f64 / GB) as f32,
-                ram_total_gb: (m.ram_total_bytes as f64 / GB) as f32,
-                battery_percent: m.battery_percent,
-                battery_charging: m.battery_charging,
-                on_ac_power: m.on_ac_power,
-                process_count: m.process_count,
-                cpu_history: &self.task_snapshot.cpu_history,
-                ram_history: &self.task_snapshot.ram_history,
-                clock_text: &self.shell_dock.last_clock_str,
-                date_text: &self.shell_dock.last_date_str,
-                active_mode: self.suite_mode.to_island(),
-            };
-            let island_act = self.dynamic_island.ui(ctx, 50.0, &telemetry);
-            self.handle_island_action(ctx, island_act);
+            // Dynamic Island is shown only in Desktop Shell mode so Explorer stays uncluttered like WinRust.
         }
 
         // Floating overlays shared across modes
@@ -2034,128 +2021,87 @@ impl GlassExplorerApp {
 
     fn ui_top_toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let rect = ui.available_rect_before_wrap();
-        let bar_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 38.0));
-        draw_liquid_glass_panel(
-            ui.painter(),
-            bar_rect,
-            12,
-            GlassPalette::PANEL_DARK,
-            GlassPalette::RIM_SUBTLE,
-            GlassPalette::ACCENT_CYAN,
-            0.55,
+        let bar_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 34.0));
+        ui.painter().rect_filled(bar_rect, CornerRadius::ZERO, GlassPalette::BG_CHROME);
+        ui.painter().line_segment(
+            [Pos2::new(bar_rect.min.x, bar_rect.max.y), Pos2::new(bar_rect.max.x, bar_rect.max.y)],
+            egui::Stroke::new(1.0_f32, GlassPalette::DIVIDER),
         );
 
         ui.allocate_new_ui(
-            egui::UiBuilder::new().max_rect(bar_rect.shrink2(Vec2::new(10.0, 4.0))),
+            egui::UiBuilder::new().max_rect(bar_rect.shrink2(Vec2::new(8.0, 2.0))),
             |ui| {
                 ui.horizontal_centered(|ui| {
-                    // Unified Suite Mode Switcher (Ctrl+1..5)
-                    for (mode, label, tip) in [
-                        (SuiteMode::Files, "Files", "Files Explorer (Ctrl+1)"),
-                        (SuiteMode::Tasks, "Tasks", "Task Manager (Ctrl+2)"),
-                        (SuiteMode::Cleaner, "Cleaner", "Disk Cleaner (Ctrl+3)"),
-                        (SuiteMode::Launchpad, "Apps", "Launchpad Grid (Ctrl+4)"),
-                        (SuiteMode::Desktop, "Desktop", "Desktop Shell Mode (Ctrl+5)"),
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    // Compact Suite Mode Tabs (Ctrl+1..5)
+                    for (mode, icon, label, tip) in [
+                        (SuiteMode::Files, Icon::Folder, "Files", "Files Explorer (Ctrl+1)"),
+                        (SuiteMode::Tasks, Icon::Tasks, "Tasks", "Task Manager (Ctrl+2)"),
+                        (SuiteMode::Cleaner, Icon::Cleaner, "Cleaner", "Disk Cleaner (Ctrl+3)"),
+                        (SuiteMode::Launchpad, Icon::Apps, "Apps", "Launchpad (Ctrl+4)"),
+                        (SuiteMode::Desktop, Icon::Desktop, "Desktop", "Desktop Shell (Ctrl+5)"),
                     ] {
-                        if ui
-                            .selectable_label(self.suite_mode == mode, RichText::new(label).strong())
-                            .on_hover_text(tip)
-                            .clicked()
-                        {
+                        let active = self.suite_mode == mode;
+                        let resp = icon_label_button(ui, icon, label, active, 26.0).on_hover_text(tip);
+                        if active {
+                            ui.painter().line_segment(
+                                [Pos2::new(resp.rect.min.x + 6.0, resp.rect.max.y - 1.0), Pos2::new(resp.rect.max.x - 6.0, resp.rect.max.y - 1.0)],
+                                egui::Stroke::new(2.0_f32, GlassPalette::ACCENT_BLUE),
+                            );
+                        }
+                        if resp.clicked() {
                             self.switch_mode(ctx, mode);
                         }
                     }
 
-                    ui.separator();
-
+                    ui.add_space(6.0);
                     if self.suite_mode == SuiteMode::Files {
-                        if ui
-                            .selectable_label(self.sidebar_open, "☰")
-                            .on_hover_text("Toggle Sidebar (Ctrl+B)")
-                            .clicked()
-                        {
+                        if icon_button(ui, Icon::Sidebar, 26.0, self.sidebar_open, "Sidebar (Ctrl+B)").clicked() {
                             self.sidebar_open = !self.sidebar_open;
                         }
-                        for (mode, label, tip) in [
-                            (ViewMode::List, "List", "List View"),
-                            (ViewMode::Grid, "Grid", "Grid View"),
-                            (ViewMode::SplitPreview, "Preview", "Split Preview View"),
-                        ] {
-                            if ui
-                                .selectable_label(self.config.view_mode == mode, label)
-                                .on_hover_text(tip)
-                                .clicked()
-                            {
-                                self.config.view_mode = mode;
-                            }
+                        if icon_button(ui, Icon::ListView, 26.0, self.config.view_mode == ViewMode::List, "Details View").clicked() {
+                            self.config.view_mode = ViewMode::List;
                         }
-                        if ui
-                            .selectable_label(self.config.dual_pane, "Dual")
-                            .on_hover_text("Dual Pane (Ctrl+\\)")
-                            .clicked()
-                        {
+                        if icon_button(ui, Icon::GridView, 26.0, self.config.view_mode == ViewMode::Grid, "Grid View").clicked() {
+                            self.config.view_mode = ViewMode::Grid;
+                        }
+                        if icon_button(ui, Icon::Preview, 26.0, self.config.view_mode == ViewMode::SplitPreview, "Preview Pane").clicked() {
+                            self.config.view_mode = if self.config.view_mode == ViewMode::SplitPreview {
+                                ViewMode::List
+                            } else {
+                                ViewMode::SplitPreview
+                            };
+                        }
+                        if icon_button(ui, Icon::DualPane, 26.0, self.config.dual_pane, "Dual Pane (Ctrl+\\)").clicked() {
                             self.config.dual_pane = !self.config.dual_pane;
                         }
-                        if ui
-                            .selectable_label(self.config.show_hidden, "Hidden")
-                            .on_hover_text("Toggle Hidden Files")
-                            .clicked()
-                        {
-                            self.config.show_hidden = !self.config.show_hidden;
-                            for p in &mut self.panes {
-                                p.active_mut().load_current(
-                                    self.config.show_hidden,
-                                    self.config.sort_by,
-                                    self.config.sort_order,
-                                );
-                            }
-                        }
-                        if ui
-                            .small_button("Rename")
-                            .on_hover_text("Batch Rename (Ctrl+R)")
-                            .clicked()
-                        {
-                            self.open_batch_rename();
-                        }
-                    }
-
-                    if ui
-                        .button(RichText::new("Search (Ctrl+K)").color(GlassPalette::ACCENT_CYAN))
-                        .clicked()
-                    {
-                        self.palette_open = true;
-                        self.palette_query.clear();
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("?").on_hover_text("Shortcuts (?)").clicked() {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        if icon_button(ui, Icon::Info, 26.0, self.shortcuts_open, "Shortcuts (?)").clicked() {
                             self.shortcuts_open = !self.shortcuts_open;
                         }
-                        if ui
-                            .button("Shell")
-                            .on_hover_text("Shell Settings & Winlogon Guide")
-                            .clicked()
-                        {
+                        if icon_button(ui, Icon::Settings, 26.0, self.shell_settings_open, "Shell Settings").clicked() {
                             self.winlogon_status = read_winlogon_shell_status();
                             self.shell_settings_open = true;
                         }
-                        if ui
-                            .button(self.glass_style.label())
-                            .on_hover_text("Cycle Glass Material")
+                        if icon_label_button(ui, Icon::Search, "Search", false, 26.0)
+                            .on_hover_text("Command & File Search (Ctrl+K)")
+                            .clicked()
+                        {
+                            self.palette_open = true;
+                            self.palette_query.clear();
+                        }
+                        if icon_label_button(ui, Icon::Shield, self.glass_style.label(), false, 26.0)
+                            .on_hover_text("Switch Theme")
                             .clicked()
                         {
                             self.cycle_glass_style(ctx);
                         }
                         if ui
-                            .button("Float Dock")
-                            .on_hover_text("Standalone Floating Glass Dock")
-                            .clicked()
-                        {
-                            self.toggle_standalone_dock(ctx);
-                        }
-                        if ui
-                            .selectable_label(self.config.dock_enabled, "Dock")
-                            .on_hover_text("Toggle Bottom Dock (Ctrl+D)")
+                            .selectable_label(self.config.dock_enabled, RichText::new("Dock").size(12.0))
+                            .on_hover_text("Toggle Taskbar Dock (Ctrl+D)")
                             .clicked()
                         {
                             self.config.dock_enabled = !self.config.dock_enabled;
@@ -2164,7 +2110,7 @@ impl GlassExplorerApp {
                 });
             },
         );
-        ui.allocate_space(Vec2::new(rect.width(), 38.0));
+        ui.allocate_space(Vec2::new(rect.width(), 34.0));
     }
 
     fn ui_task_manager(&mut self, ui: &mut egui::Ui) {
@@ -2183,55 +2129,59 @@ impl GlassExplorerApp {
             let m = self.task_snapshot.metrics.clone();
 
             // Header telemetry cards
-            let card_w = ((ui.available_width() - 24.0) / 3.0).max(200.0);
+            let card_w = ((ui.available_width() - 20.0) / 3.0).max(180.0);
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
                 // CPU Card
                 let (cpu_rect, _) = ui.allocate_exact_size(Vec2::new(card_w, 108.0), Sense::hover());
                 draw_liquid_glass_panel(
                     ui.painter(),
                     cpu_rect,
-                    12,
+                    8,
                     GlassPalette::PANEL_CARD,
-                    GlassPalette::RIM_LIGHT,
+                    GlassPalette::DIVIDER,
                     GlassPalette::ACCENT_CYAN,
-                    0.5,
+                    0.0,
                 );
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(cpu_rect.shrink(10.0)), |ui| {
-                    ui.horizontal(|ui| {
-                        let (g_rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-                        draw_ring_gauge(
-                            ui.painter(),
-                            g_rect.center(),
-                            19.0,
-                            4.0,
-                            (m.cpu_percent / 100.0).clamp(0.0, 1.0),
-                            GlassPalette::ACCENT_CYAN,
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 22),
-                        );
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new("CPU")
-                                    .size(11.0)
-                                    .color(GlassPalette::TEXT_MUTED),
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            let (g_rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                            draw_ring_gauge(
+                                ui.painter(),
+                                g_rect.center(),
+                                17.0,
+                                3.5,
+                                (m.cpu_percent / 100.0).clamp(0.0, 1.0),
+                                GlassPalette::ACCENT_BLUE,
+                                Color32::from_rgb(46, 46, 54),
                             );
-                            ui.label(
-                                RichText::new(format!("{:.1}%", m.cpu_percent))
-                                    .strong()
-                                    .size(20.0)
-                                    .color(GlassPalette::TEXT_PRIMARY),
-                            );
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("CPU")
+                                        .size(10.5)
+                                        .color(GlassPalette::TEXT_MUTED),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{:.1}%", m.cpu_percent))
+                                        .strong()
+                                        .size(20.0)
+                                        .color(GlassPalette::TEXT_PRIMARY),
+                                );
+                            });
                         });
+                        ui.add_space(4.0);
+                        let sp_rect = ui.allocate_space(Vec2::new(ui.available_width(), 36.0)).1;
+                        draw_sparkline(
+                            ui.painter(),
+                            sp_rect,
+                            &self.task_snapshot.cpu_history,
+                            100.0,
+                            GlassPalette::ACCENT_BLUE,
+                            42,
+                            true,
+                        );
                     });
-                    let sp_rect = ui.allocate_space(Vec2::new(ui.available_width(), 34.0)).1;
-                    draw_sparkline(
-                        ui.painter(),
-                        sp_rect,
-                        &self.task_snapshot.cpu_history,
-                        100.0,
-                        GlassPalette::ACCENT_CYAN,
-                        42,
-                        true,
-                    );
                 });
 
                 // RAM Card
@@ -2239,52 +2189,55 @@ impl GlassExplorerApp {
                 draw_liquid_glass_panel(
                     ui.painter(),
                     ram_rect,
-                    12,
+                    8,
                     GlassPalette::PANEL_CARD,
-                    GlassPalette::RIM_LIGHT,
+                    GlassPalette::DIVIDER,
                     GlassPalette::ACCENT_INDIGO,
-                    0.5,
+                    0.0,
                 );
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(ram_rect.shrink(10.0)), |ui| {
-                    ui.horizontal(|ui| {
-                        let (g_rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-                        draw_ring_gauge(
-                            ui.painter(),
-                            g_rect.center(),
-                            19.0,
-                            4.0,
-                            (m.ram_percent / 100.0).clamp(0.0, 1.0),
-                            GlassPalette::ACCENT_INDIGO,
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 22),
-                        );
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "MEMORY  ({} / {})",
-                                    format_bytes(m.ram_used_bytes),
-                                    format_bytes(m.ram_total_bytes)
-                                ))
-                                .size(10.5)
-                                .color(GlassPalette::TEXT_MUTED),
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            let (g_rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                            draw_ring_gauge(
+                                ui.painter(),
+                                g_rect.center(),
+                                17.0,
+                                3.5,
+                                (m.ram_percent / 100.0).clamp(0.0, 1.0),
+                                GlassPalette::ACCENT_INDIGO,
+                                Color32::from_rgb(46, 46, 54),
                             );
-                            ui.label(
-                                RichText::new(format!("{:.1}%", m.ram_percent))
-                                    .strong()
-                                    .size(20.0)
-                                    .color(GlassPalette::TEXT_PRIMARY),
-                            );
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "MEMORY  ({} / {})",
+                                        format_bytes(m.ram_used_bytes),
+                                        format_bytes(m.ram_total_bytes)
+                                    ))
+                                    .size(10.5)
+                                    .color(GlassPalette::TEXT_MUTED),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{:.1}%", m.ram_percent))
+                                        .strong()
+                                        .size(20.0)
+                                        .color(GlassPalette::TEXT_PRIMARY),
+                                );
+                            });
                         });
+                        ui.add_space(4.0);
+                        let sp_rect = ui.allocate_space(Vec2::new(ui.available_width(), 36.0)).1;
+                        draw_sparkline(
+                            ui.painter(),
+                            sp_rect,
+                            &self.task_snapshot.ram_history,
+                            100.0,
+                            GlassPalette::ACCENT_INDIGO,
+                            42,
+                            true,
+                        );
                     });
-                    let sp_rect = ui.allocate_space(Vec2::new(ui.available_width(), 34.0)).1;
-                    draw_sparkline(
-                        ui.painter(),
-                        sp_rect,
-                        &self.task_snapshot.ram_history,
-                        100.0,
-                        GlassPalette::ACCENT_INDIGO,
-                        42,
-                        true,
-                    );
                 });
 
                 // System & Battery Card
@@ -2292,52 +2245,54 @@ impl GlassExplorerApp {
                 draw_liquid_glass_panel(
                     ui.painter(),
                     sys_rect,
-                    12,
+                    8,
                     GlassPalette::PANEL_CARD,
-                    GlassPalette::RIM_LIGHT,
+                    GlassPalette::DIVIDER,
                     GlassPalette::ACCENT_EMERALD,
-                    0.5,
+                    0.0,
                 );
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(sys_rect.shrink(12.0)), |ui| {
-                    ui.horizontal(|ui| {
-                        let (b_rect, _) = ui.allocate_exact_size(Vec2::new(28.0, 16.0), Sense::hover());
-                        draw_battery_glyph(ui.painter(), b_rect, m.battery_percent, m.battery_charging);
-                        let bat_text = match m.battery_percent {
-                            Some(p) if m.battery_charging => format!("{p}% Charging"),
-                            Some(p) => format!("{p}% Battery"),
-                            None => "AC Power".to_string(),
-                        };
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            let (b_rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 14.0), Sense::hover());
+                            draw_battery_glyph(ui.painter(), b_rect, m.battery_percent, m.battery_charging);
+                            let bat_text = match m.battery_percent {
+                                Some(p) if m.battery_charging => format!("{p}% Charging"),
+                                Some(p) => format!("{p}% Battery"),
+                                None => "AC Power".to_string(),
+                            };
+                            ui.label(
+                                RichText::new(bat_text)
+                                    .strong()
+                                    .color(GlassPalette::ACCENT_EMERALD),
+                            );
+                        });
+                        ui.add_space(6.0);
                         ui.label(
-                            RichText::new(bat_text)
-                                .strong()
-                                .color(GlassPalette::ACCENT_EMERALD),
+                            RichText::new(format!(
+                                "Processes: {}  •  Threads: {}",
+                                m.process_count, m.thread_count
+                            ))
+                            .size(12.0)
+                            .color(GlassPalette::TEXT_PRIMARY),
+                        );
+                        let hrs = m.uptime_secs / 3600;
+                        let mins = (m.uptime_secs % 3600) / 60;
+                        ui.label(
+                            RichText::new(format!("Uptime: {}h {}m", hrs, mins))
+                                .size(11.5)
+                                .color(GlassPalette::TEXT_SECONDARY),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "Pagefile: {} / {}",
+                                format_bytes(m.pagefile_used_bytes),
+                                format_bytes(m.pagefile_total_bytes)
+                            ))
+                            .size(10.5)
+                            .color(GlassPalette::TEXT_MUTED),
                         );
                     });
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "Processes: {}  •  Threads: {}",
-                            m.process_count, m.thread_count
-                        ))
-                        .size(12.0)
-                        .color(GlassPalette::TEXT_PRIMARY),
-                    );
-                    let hrs = m.uptime_secs / 3600;
-                    let mins = (m.uptime_secs % 3600) / 60;
-                    ui.label(
-                        RichText::new(format!("Uptime: {}h {}m", hrs, mins))
-                            .size(11.5)
-                            .color(GlassPalette::TEXT_SECONDARY),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "Pagefile: {} / {}",
-                            format_bytes(m.pagefile_used_bytes),
-                            format_bytes(m.pagefile_total_bytes)
-                        ))
-                        .size(10.5)
-                        .color(GlassPalette::TEXT_MUTED),
-                    );
                 });
             });
 
@@ -2389,8 +2344,9 @@ impl GlassExplorerApp {
 
             ui.add_space(6.0);
 
-            // Sortable header
+            // Sortable header (clean flat WinRust style with crisp vector sort arrows)
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 for (col, label, w) in [
                     (ProcessSortBy::Name, "Process Name", 280.0),
                     (ProcessSortBy::Pid, "PID", 80.0),
@@ -2399,18 +2355,28 @@ impl GlassExplorerApp {
                     (ProcessSortBy::Threads, "Threads", 80.0),
                 ] {
                     let active = self.task_sort_by == col;
-                    let arrow = if active {
-                        if self.task_sort_asc { " ▲" } else { " ▼" }
-                    } else {
-                        ""
-                    };
-                    if ui
-                        .add_sized(
-                            [w, 22.0],
-                            egui::SelectableLabel::new(active, format!("{label}{arrow}")),
-                        )
-                        .clicked()
-                    {
+                    let (cr, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(cr, CornerRadius::same(3), GlassPalette::ROW_HOVER);
+                    }
+                    let fg = if active { GlassPalette::TEXT_PRIMARY } else { GlassPalette::TEXT_SECONDARY };
+                    ui.painter().text(
+                        Pos2::new(cr.min.x + 8.0, cr.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        egui::FontId::proportional(11.8),
+                        fg,
+                    );
+                    if active {
+                        let ic = if self.task_sort_asc { Icon::ChevronUp } else { Icon::ChevronDown };
+                        draw_icon(
+                            ui.painter(),
+                            Rect::from_center_size(Pos2::new(cr.min.x + 26.0 + label.len() as f32 * 6.5, cr.center().y), Vec2::splat(10.0)),
+                            ic,
+                            GlassPalette::TEXT_PRIMARY,
+                        );
+                    }
+                    if resp.clicked() {
                         if active {
                             self.task_sort_asc = !self.task_sort_asc;
                         } else {
@@ -2810,29 +2776,75 @@ impl GlassExplorerApp {
 
     fn ui_sidebar(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_rect_before_wrap();
-        draw_liquid_glass_panel(
-            ui.painter(),
-            avail,
-            12,
-            GlassPalette::PANEL_DARK,
-            GlassPalette::RIM_SUBTLE,
-            GlassPalette::ACCENT_CYAN,
-            0.45,
+        ui.painter().rect_filled(avail, CornerRadius::ZERO, GlassPalette::BG_SIDEBAR);
+        ui.painter().line_segment(
+            [Pos2::new(avail.max.x, avail.min.y), Pos2::new(avail.max.x, avail.max.y)],
+            egui::Stroke::new(1.0_f32, GlassPalette::DIVIDER),
         );
 
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(avail.shrink(8.0)), |ui| {
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(avail.shrink2(Vec2::new(10.0, 10.0))), |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.label(
                     RichText::new("QUICK ACCESS")
-                        .size(10.0)
+                        .size(10.5)
                         .strong()
                         .color(GlassPalette::TEXT_MUTED),
                 );
                 ui.add_space(4.0);
 
-                let is_this_pc =
-                    self.panes[self.active_pane].active().location == PaneLocation::ThisPc;
-                if ui.selectable_label(is_this_pc, "This PC").clicked() {
+                let draw_nav_row = |ui: &mut egui::Ui, icon: Icon, label: &str, active: bool| -> bool {
+                    let row_w = ui.available_width();
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 28.0), Sense::click());
+                    if active {
+                        ui.painter().rect_filled(rect, CornerRadius::same(5), GlassPalette::ROW_SELECTED);
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(Pos2::new(rect.min.x + 1.0, rect.min.y + 6.0), Pos2::new(rect.min.x + 3.0, rect.max.y - 6.0)),
+                            CornerRadius::same(1),
+                            GlassPalette::ACCENT_BLUE,
+                        );
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(rect, CornerRadius::same(5), GlassPalette::ROW_HOVER);
+                    }
+                    let fg = if active { Color32::WHITE } else { GlassPalette::TEXT_SECONDARY };
+                    let ic = if active { Color32::from_rgb(96, 165, 250) } else { GlassPalette::TEXT_MUTED };
+                    draw_icon(ui.painter(), Rect::from_center_size(Pos2::new(rect.min.x + 14.0, rect.center().y), Vec2::splat(15.0)), icon, ic);
+                    ui.painter().text(
+                        Pos2::new(rect.min.x + 30.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        egui::FontId::proportional(12.5),
+                        fg,
+                    );
+                    resp.clicked()
+                };
+
+                for (name, path) in quick_access_folders() {
+                    let ic = match name {
+                        "Home" => Icon::Home,
+                        "Desktop" => Icon::Desktop,
+                        "Downloads" => Icon::Downloads,
+                        "Documents" => Icon::Documents,
+                        "Pictures" => Icon::Pictures,
+                        "Music" => Icon::Music,
+                        "Videos" => Icon::Videos,
+                        _ => Icon::Recent,
+                    };
+                    let active = matches!(
+                        &self.panes[self.active_pane].active().location,
+                        PaneLocation::Dir(p) if p == &path
+                    );
+                    if draw_nav_row(ui, ic, name, active) {
+                        self.panes[self.active_pane].active_mut().navigate(
+                            PaneLocation::Dir(path),
+                            self.config.show_hidden,
+                            self.config.sort_by,
+                            self.config.sort_order,
+                        );
+                    }
+                }
+
+                let is_this_pc = self.panes[self.active_pane].active().location == PaneLocation::ThisPc;
+                if draw_nav_row(ui, Icon::ThisPc, "This PC", is_this_pc) {
                     self.panes[self.active_pane].active_mut().navigate(
                         PaneLocation::ThisPc,
                         self.config.show_hidden,
@@ -2841,44 +2853,60 @@ impl GlassExplorerApp {
                     );
                 }
 
-                let bookmarks = self.config.bookmarks.clone();
-                for bm in bookmarks {
-                    let active = matches!(
-                        &self.panes[self.active_pane].active().location,
-                        PaneLocation::Dir(p) if p == &bm.path
-                    );
-                    if ui
-                        .selectable_label(active, format!("📁  {}", bm.name))
-                        .clicked()
-                    {
-                        self.panes[self.active_pane].active_mut().navigate(
-                            PaneLocation::Dir(bm.path),
-                            self.config.show_hidden,
-                            self.config.sort_by,
-                            self.config.sort_order,
-                        );
-                    }
-                }
-
                 ui.add_space(12.0);
                 ui.label(
                     RichText::new("DRIVES")
-                        .size(10.0)
+                        .size(10.5)
                         .strong()
                         .color(GlassPalette::TEXT_MUTED),
                 );
                 ui.add_space(4.0);
 
                 let drives = self.drives.clone();
-                for (i, d) in drives.iter().enumerate() {
+                for d in drives {
                     let active = matches!(
                         &self.panes[self.active_pane].active().location,
                         PaneLocation::Dir(p) if p == &d.root
                     );
-                    if ui
-                        .selectable_label(active, d.display_name())
-                        .clicked()
-                    {
+                    let row_w = ui.available_width();
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 46.0), Sense::click());
+                    if active {
+                        ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_rgb(36, 40, 50));
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(Pos2::new(rect.min.x + 1.0, rect.min.y + 8.0), Pos2::new(rect.min.x + 3.0, rect.max.y - 8.0)),
+                            CornerRadius::same(1),
+                            GlassPalette::ACCENT_BLUE,
+                        );
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(rect, CornerRadius::same(6), GlassPalette::ROW_HOVER);
+                    }
+                    draw_icon(
+                        ui.painter(),
+                        Rect::from_center_size(Pos2::new(rect.min.x + 14.0, rect.min.y + 15.0), Vec2::splat(15.0)),
+                        Icon::Drive,
+                        if active { Color32::from_rgb(96, 165, 250) } else { GlassPalette::TEXT_SECONDARY },
+                    );
+                    ui.painter().text(
+                        Pos2::new(rect.min.x + 29.0, rect.min.y + 14.0),
+                        egui::Align2::LEFT_CENTER,
+                        d.display_name(),
+                        egui::FontId::proportional(12.2),
+                        GlassPalette::TEXT_PRIMARY,
+                    );
+                    let bar_rect = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 29.0, rect.min.y + 26.0),
+                        Vec2::new((rect.width() - 36.0).max(40.0), 4.0),
+                    );
+                    draw_storage_bar(ui.painter(), bar_rect, d.used_fraction(), d.used_fraction());
+                    let sub = format!("{} free of {}", format_bytes(d.free_bytes), format_bytes(d.total_bytes));
+                    ui.painter().text(
+                        Pos2::new(rect.min.x + 29.0, rect.min.y + 38.0),
+                        egui::Align2::LEFT_CENTER,
+                        sub,
+                        egui::FontId::proportional(10.0),
+                        GlassPalette::TEXT_MUTED,
+                    );
+                    if resp.clicked() {
                         self.panes[self.active_pane].active_mut().navigate(
                             PaneLocation::Dir(d.root.clone()),
                             self.config.show_hidden,
@@ -2886,14 +2914,33 @@ impl GlassExplorerApp {
                             self.config.sort_order,
                         );
                     }
-                    let bar_rect = ui.allocate_space(Vec2::new(ui.available_width(), 5.0)).1;
-                    let anim_ratio = self
-                        .drive_bar_springs
-                        .get(i)
-                        .map(|s| s.value)
-                        .unwrap_or_else(|| d.used_fraction());
-                    draw_storage_bar(ui.painter(), bar_rect, d.used_fraction(), anim_ratio);
+                    ui.add_space(2.0);
+                }
+
+                if !self.config.bookmarks.is_empty() {
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new("PINNED")
+                            .size(10.5)
+                            .strong()
+                            .color(GlassPalette::TEXT_MUTED),
+                    );
                     ui.add_space(4.0);
+                    let bookmarks = self.config.bookmarks.clone();
+                    for bm in bookmarks {
+                        let active = matches!(
+                            &self.panes[self.active_pane].active().location,
+                            PaneLocation::Dir(p) if p == &bm.path
+                        );
+                        if draw_nav_row(ui, Icon::Bookmark, &bm.name, active) {
+                            self.panes[self.active_pane].active_mut().navigate(
+                                PaneLocation::Dir(bm.path),
+                                self.config.show_hidden,
+                                self.config.sort_by,
+                                self.config.sort_order,
+                            );
+                        }
+                    }
                 }
             });
         });
@@ -2901,30 +2948,25 @@ impl GlassExplorerApp {
 
     fn ui_pane(&mut self, ui: &mut egui::Ui, pane_idx: usize, rect: Rect) {
         let is_active_pane = self.active_pane == pane_idx;
-        let border = if is_active_pane {
-            Color32::from_rgba_unmultiplied(56, 189, 248, 95)
-        } else {
-            GlassPalette::RIM_SUBTLE
-        };
-        draw_liquid_glass_panel(
-            ui.painter(),
-            rect,
-            12,
-            GlassPalette::PANEL_DARK,
-            border,
-            GlassPalette::ACCENT_CYAN,
-            if is_active_pane { 0.65 } else { 0.3 },
-        );
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, GlassPalette::BG_BASE);
+        if self.config.dual_pane {
+            let border = if is_active_pane {
+                Color32::from_rgba_unmultiplied(59, 130, 246, 110)
+            } else {
+                GlassPalette::DIVIDER
+            };
+            ui.painter().rect_stroke(rect, CornerRadius::same(4), egui::Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
+        }
 
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect.shrink(8.0)), |ui| {
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(6.0, 4.0))), |ui| {
             if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) {
                 self.active_pane = pane_idx;
             }
 
             self.ui_pane_tabs(ui, pane_idx);
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             self.ui_pane_breadcrumbs(ui, pane_idx);
-            ui.add_space(6.0);
+            ui.add_space(4.0);
 
             let is_this_pc = self.panes[pane_idx].active().location == PaneLocation::ThisPc;
             if is_this_pc {
@@ -2935,12 +2977,16 @@ impl GlassExplorerApp {
                     ViewMode::Grid => self.ui_file_grid(ui, pane_idx),
                     ViewMode::SplitPreview => {
                         let avail = ui.available_rect_before_wrap();
-                        let left_w = (avail.width() * 0.56).max(200.0);
+                        let left_w = (avail.width() * 0.62).max(260.0);
                         let left_rect =
                             Rect::from_min_size(avail.min, Vec2::new(left_w, avail.height()));
                         let right_rect = Rect::from_min_size(
-                            Pos2::new(avail.min.x + left_w + 8.0, avail.min.y),
-                            Vec2::new((avail.width() - left_w - 8.0).max(120.0), avail.height()),
+                            Pos2::new(avail.min.x + left_w + 6.0, avail.min.y),
+                            Vec2::new((avail.width() - left_w - 6.0).max(160.0), avail.height()),
+                        );
+                        ui.painter().line_segment(
+                            [Pos2::new(left_rect.max.x + 3.0, avail.min.y), Pos2::new(left_rect.max.x + 3.0, avail.max.y)],
+                            egui::Stroke::new(1.0_f32, GlassPalette::DIVIDER),
                         );
                         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left_rect), |ui| {
                             self.ui_file_list(ui, pane_idx);
@@ -2956,37 +3002,53 @@ impl GlassExplorerApp {
 
     fn ui_pane_tabs(&mut self, ui: &mut egui::Ui, pane_idx: usize) {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
             let tab_count = self.panes[pane_idx].tabs.len();
             let active_tab = self.panes[pane_idx].active_tab;
             let mut switch_to = None;
             let mut close_idx = None;
 
-            let pill_rect = self.panes[pane_idx].tab_pill_spring.rect();
-            draw_glow_pill(ui.painter(), pill_rect, GlassPalette::ACCENT_CYAN, 0.85);
-
             for idx in 0..tab_count {
                 let title = self.panes[pane_idx].tabs[idx].location.title();
                 let is_active = idx == active_tab;
-                let resp = ui.selectable_label(
-                    false,
-                    RichText::new(format!("  {}  ", title)).size(12.0).color(if is_active {
-                        GlassPalette::TEXT_PRIMARY
-                    } else {
-                        GlassPalette::TEXT_SECONDARY
-                    }),
-                );
+                let w = (title.len() as f32 * 7.2 + 38.0).clamp(90.0, 200.0);
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
                 if is_active {
-                    self.panes[pane_idx].tab_pill_spring.set_target(resp.rect);
+                    ui.painter().rect_filled(rect, CornerRadius::same(5), Color32::from_rgb(35, 35, 41));
+                    ui.painter().line_segment(
+                        [Pos2::new(rect.min.x + 8.0, rect.max.y - 1.5), Pos2::new(rect.max.x - 8.0, rect.max.y - 1.5)],
+                        egui::Stroke::new(2.0_f32, GlassPalette::ACCENT_BLUE),
+                    );
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::same(5), GlassPalette::ROW_HOVER);
                 }
-                if resp.clicked() {
+                let short: String = title.chars().take(18).collect();
+                ui.painter().text(
+                    Pos2::new(rect.min.x + 10.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    short,
+                    egui::FontId::proportional(12.2),
+                    if is_active { GlassPalette::TEXT_PRIMARY } else { GlassPalette::TEXT_SECONDARY },
+                );
+                if tab_count > 1 {
+                    let close_r = Rect::from_center_size(Pos2::new(rect.max.x - 13.0, rect.center().y), Vec2::splat(16.0));
+                    let c_resp = ui.interact(close_r, ui.id().with(("tab_close", pane_idx, idx)), Sense::click());
+                    draw_icon(
+                        ui.painter(),
+                        close_r.shrink(3.5),
+                        Icon::Close,
+                        if c_resp.hovered() { Color32::WHITE } else { GlassPalette::TEXT_MUTED },
+                    );
+                    if c_resp.clicked() {
+                        close_idx = Some(idx);
+                    }
+                }
+                if resp.clicked() && close_idx != Some(idx) {
                     switch_to = Some(idx);
-                }
-                if tab_count > 1 && ui.small_button("×").clicked() {
-                    close_idx = Some(idx);
                 }
             }
 
-            if ui.small_button("+").on_hover_text("New Tab (Ctrl+T)").clicked() {
+            if icon_button(ui, Icon::Plus, 26.0, false, "New Tab (Ctrl+T)").clicked() {
                 let loc = self.panes[pane_idx].active().location.clone();
                 self.panes[pane_idx].tabs.push(TabState::new(
                     loc,
@@ -3012,173 +3074,150 @@ impl GlassExplorerApp {
         let mut extract_archive_target: Option<PathBuf> = None;
 
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
             let can_back = !self.panes[pane_idx].active().back_stack.is_empty();
             let can_fwd = !self.panes[pane_idx].active().forward_stack.is_empty();
+            let has_sel = !self.panes[pane_idx].active().selected.is_empty();
 
-            if ui.add_enabled(can_back, egui::Button::new("◀")).clicked() {
-                self.panes[pane_idx].active_mut().go_back(
-                    self.config.show_hidden,
-                    self.config.sort_by,
-                    self.config.sort_order,
-                );
+            if ui.add_enabled_ui(can_back, |ui| icon_button(ui, Icon::Back, 28.0, false, "Back (Alt+Left)")).inner.clicked() {
+                self.panes[pane_idx].active_mut().go_back(self.config.show_hidden, self.config.sort_by, self.config.sort_order);
             }
-            if ui.add_enabled(can_fwd, egui::Button::new("▶")).clicked() {
-                self.panes[pane_idx].active_mut().go_forward(
-                    self.config.show_hidden,
-                    self.config.sort_by,
-                    self.config.sort_order,
-                );
+            if ui.add_enabled_ui(can_fwd, |ui| icon_button(ui, Icon::Forward, 28.0, false, "Forward (Alt+Right)")).inner.clicked() {
+                self.panes[pane_idx].active_mut().go_forward(self.config.show_hidden, self.config.sort_by, self.config.sort_order);
             }
-            if ui.button("▲").on_hover_text("Up (Backspace / h)").clicked() {
-                self.panes[pane_idx].active_mut().go_up(
-                    self.config.show_hidden,
-                    self.config.sort_by,
-                    self.config.sort_order,
-                );
+            if icon_button(ui, Icon::Up, 28.0, false, "Up (Backspace)").clicked() {
+                self.panes[pane_idx].active_mut().go_up(self.config.show_hidden, self.config.sort_by, self.config.sort_order);
             }
-            if ui.button("↻").on_hover_text("Refresh (F5)").clicked() {
-                self.panes[pane_idx].active_mut().load_current(
-                    self.config.show_hidden,
-                    self.config.sort_by,
-                    self.config.sort_order,
-                );
+            if icon_button(ui, Icon::Refresh, 28.0, false, "Refresh (F5)").clicked() {
+                self.panes[pane_idx].active_mut().load_current(self.config.show_hidden, self.config.sort_by, self.config.sort_order);
             }
 
-            if self.panes[pane_idx].editing_path {
-                let resp = ui.add(
-                    TextEdit::singleline(&mut self.panes[pane_idx].path_input)
-                        .desired_width(ui.available_width() - 60.0),
-                );
-                resp.request_focus();
-                if ui.input(|i| i.key_pressed(Key::Enter)) {
-                    let raw = self.panes[pane_idx].path_input.trim().to_string();
-                    let p = PathBuf::from(&raw);
-                    self.panes[pane_idx].editing_path = false;
-                    if p.is_dir() {
-                        self.panes[pane_idx].active_mut().navigate(
-                            PaneLocation::Dir(p),
-                            self.config.show_hidden,
-                            self.config.sort_by,
-                            self.config.sort_order,
+            ui.add_space(4.0);
+            if icon_label_button(ui, Icon::Plus, "New", false, 28.0).on_hover_text("New Folder (Ctrl+Shift+N)").clicked() {
+                self.modal = ModalPrompt::NewFolder { pane: pane_idx, name: "New Folder".to_string() };
+            }
+            if ui.add_enabled_ui(has_sel, |ui| icon_button(ui, Icon::Cut, 28.0, false, "Cut (Ctrl+X)")).inner.clicked() {
+                self.copy_selected(pane_idx, ClipboardOp::Cut);
+            }
+            if ui.add_enabled_ui(has_sel, |ui| icon_button(ui, Icon::Copy, 28.0, false, "Copy (Ctrl+C)")).inner.clicked() {
+                self.copy_selected(pane_idx, ClipboardOp::Copy);
+            }
+            if ui.add_enabled_ui(!self.clipboard.is_empty(), |ui| icon_button(ui, Icon::Paste, 28.0, false, "Paste (Ctrl+V)")).inner.clicked() {
+                self.paste_into(pane_idx);
+            }
+            if ui.add_enabled_ui(has_sel, |ui| icon_button(ui, Icon::Rename, 28.0, false, "Batch Rename (Ctrl+R)")).inner.clicked() {
+                self.open_batch_rename();
+            }
+            if ui.add_enabled_ui(has_sel, |ui| icon_button(ui, Icon::Trash, 28.0, false, "Delete to Recycle Bin (Del)")).inner.clicked() {
+                self.delete_selected(pane_idx, true);
+            }
+            if icon_button(ui, Icon::Terminal, 28.0, false, "Open Terminal Here").clicked() {
+                if let PaneLocation::Dir(p) = &self.panes[pane_idx].active().location {
+                    let _ = open_terminal(p);
+                }
+            }
+            if ui.add_enabled_ui(has_sel, |ui| icon_button(ui, Icon::Info, 28.0, false, "Properties (Alt+Enter)")).inner.clicked() {
+                if let Some(idx) = self.panes[pane_idx].active().focused_idx {
+                    if let Some(e) = self.panes[pane_idx].active().entries.get(idx) {
+                        let _ = show_properties_dialog(&e.path);
+                    }
+                }
+            }
+
+            ui.add_space(6.0);
+            // Crisp Address / Breadcrumb Bar (WinRust style)
+            let addr_w = ui.available_width().max(120.0);
+            let (addr_rect, _) = ui.allocate_exact_size(Vec2::new(addr_w, 28.0), Sense::hover());
+            ui.painter().rect_filled(addr_rect, CornerRadius::same(5), Color32::from_rgb(30, 30, 35));
+            ui.painter().rect_stroke(addr_rect, CornerRadius::same(5), egui::Stroke::new(1.0_f32, GlassPalette::DIVIDER), egui::StrokeKind::Inside);
+
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(addr_rect.shrink2(Vec2::new(6.0, 2.0))), |ui| {
+                ui.horizontal_centered(|ui| {
+                    if self.panes[pane_idx].editing_path {
+                        let resp = ui.add(
+                            TextEdit::singleline(&mut self.panes[pane_idx].path_input)
+                                .frame(false)
+                                .desired_width(ui.available_width()),
                         );
-                    } else if is_archive_path(&p) && p.exists() {
-                        self.panes[pane_idx].active_mut().navigate(
-                            PaneLocation::Archive {
-                                archive_path: p,
-                                inner_dir: String::new(),
-                            },
-                            self.config.show_hidden,
-                            self.config.sort_by,
-                            self.config.sort_order,
-                        );
+                        resp.request_focus();
+                        if ui.input(|i| i.key_pressed(Key::Enter)) {
+                            let raw = self.panes[pane_idx].path_input.trim().to_string();
+                            let p = PathBuf::from(&raw);
+                            self.panes[pane_idx].editing_path = false;
+                            if p.is_dir() {
+                                self.panes[pane_idx].active_mut().navigate(PaneLocation::Dir(p), self.config.show_hidden, self.config.sort_by, self.config.sort_order);
+                            } else if is_archive_path(&p) && p.exists() {
+                                self.panes[pane_idx].active_mut().navigate(PaneLocation::Archive { archive_path: p, inner_dir: String::new() }, self.config.show_hidden, self.config.sort_by, self.config.sort_order);
+                            } else {
+                                self.set_toast("Path does not exist", GlassPalette::ACCENT_ROSE);
+                            }
+                        }
                     } else {
-                        self.set_toast("Path does not exist", GlassPalette::ACCENT_ROSE);
-                    }
-                }
-            } else {
-                let loc = self.panes[pane_idx].active().location.clone();
-                if ui.button("PC").on_hover_text("This PC").clicked() {
-                    self.panes[pane_idx].active_mut().navigate(
-                        PaneLocation::ThisPc,
-                        self.config.show_hidden,
-                        self.config.sort_by,
-                        self.config.sort_order,
-                    );
-                }
-                match loc {
-                    PaneLocation::ThisPc => {}
-                    PaneLocation::Dir(path) => {
-                        let mut accum = PathBuf::new();
-                        for comp in path.components() {
-                            accum.push(comp.as_os_str());
-                            let label = comp.as_os_str().to_string_lossy().to_string();
-                            if label == "\\" {
-                                continue;
+                        draw_icon(ui.painter(), Rect::from_center_size(Pos2::new(ui.cursor().min.x + 8.0, addr_rect.center().y), Vec2::splat(13.0)), Icon::Folder, GlassPalette::TEXT_MUTED);
+                        ui.add_space(18.0);
+                        let loc = self.panes[pane_idx].active().location.clone();
+                        match loc {
+                            PaneLocation::ThisPc => {
+                                ui.label(RichText::new("This PC").size(12.2).color(GlassPalette::TEXT_PRIMARY));
                             }
-                            ui.label(RichText::new("›").color(GlassPalette::TEXT_MUTED));
-                            let target = accum.clone();
-                            if ui.button(label).clicked() {
-                                self.panes[pane_idx].active_mut().navigate(
-                                    PaneLocation::Dir(target),
-                                    self.config.show_hidden,
-                                    self.config.sort_by,
-                                    self.config.sort_order,
-                                );
-                            }
-                        }
-                    }
-                    PaneLocation::Archive {
-                        archive_path,
-                        inner_dir,
-                    } => {
-                        ui.label(RichText::new("›").color(GlassPalette::TEXT_MUTED));
-                        let arch_name = archive_path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| "Archive".to_string());
-                        if ui
-                            .button(RichText::new(format!("📦 {arch_name}")).color(GlassPalette::ACCENT_INDIGO))
-                            .clicked()
-                        {
-                            self.panes[pane_idx].active_mut().navigate(
-                                PaneLocation::Archive {
-                                    archive_path: archive_path.clone(),
-                                    inner_dir: String::new(),
-                                },
-                                self.config.show_hidden,
-                                self.config.sort_by,
-                                self.config.sort_order,
-                            );
-                        }
-                        let mut accum = String::new();
-                        for seg in inner_dir.split('/').filter(|s| !s.is_empty()) {
-                            accum.push_str(seg);
-                            accum.push('/');
-                            let target = accum.clone();
-                            ui.label(RichText::new("›").color(GlassPalette::TEXT_MUTED));
-                            if ui.button(seg).clicked() {
-                                self.panes[pane_idx].active_mut().navigate(
-                                    PaneLocation::Archive {
-                                        archive_path: archive_path.clone(),
-                                        inner_dir: target,
-                                    },
-                                    self.config.show_hidden,
-                                    self.config.sort_by,
-                                    self.config.sort_order,
-                                );
-                            }
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .small_button(
-                                    RichText::new("Extract Archive").color(GlassPalette::ACCENT_EMERALD),
-                                )
-                                .clicked()
-                            {
-                                extract_archive_target = Some(archive_path.clone());
-                            }
-                        });
-                    }
-                }
-                if !matches!(
-                    self.panes[pane_idx].active().location,
-                    PaneLocation::Archive { .. }
-                ) {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("✎").on_hover_text("Edit Path (Ctrl+L)").clicked() {
-                            self.panes[pane_idx].editing_path = true;
-                            self.panes[pane_idx].path_input =
-                                match &self.panes[pane_idx].active().location {
-                                    PaneLocation::ThisPc => String::new(),
-                                    PaneLocation::Dir(p) => p.display().to_string(),
-                                    PaneLocation::Archive { archive_path, .. } => {
-                                        archive_path.display().to_string()
+                            PaneLocation::Dir(path) => {
+                                let mut accum = PathBuf::new();
+                                let mut first = true;
+                                for comp in path.components() {
+                                    accum.push(comp.as_os_str());
+                                    let label = comp.as_os_str().to_string_lossy().to_string();
+                                    if label == "\\" {
+                                        continue;
                                     }
-                                };
+                                    if !first {
+                                        let r = ui.allocate_exact_size(Vec2::new(10.0, 14.0), Sense::hover()).0;
+                                        draw_icon(ui.painter(), r, Icon::ChevronRight, GlassPalette::TEXT_MUTED);
+                                    }
+                                    first = false;
+                                    let target = accum.clone();
+                                    if ui.add(egui::Button::new(RichText::new(label).size(12.2).color(GlassPalette::TEXT_PRIMARY)).frame(false)).clicked() {
+                                        self.panes[pane_idx].active_mut().navigate(PaneLocation::Dir(target), self.config.show_hidden, self.config.sort_by, self.config.sort_order);
+                                    }
+                                }
+                            }
+                            PaneLocation::Archive { archive_path, inner_dir } => {
+                                let arch_name = archive_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Archive".to_string());
+                                if ui.add(egui::Button::new(RichText::new(arch_name).size(12.2).color(GlassPalette::ACCENT_INDIGO)).frame(false)).clicked() {
+                                    self.panes[pane_idx].active_mut().navigate(PaneLocation::Archive { archive_path: archive_path.clone(), inner_dir: String::new() }, self.config.show_hidden, self.config.sort_by, self.config.sort_order);
+                                }
+                                let mut accum = String::new();
+                                for seg in inner_dir.split('/').filter(|s| !s.is_empty()) {
+                                    accum.push_str(seg);
+                                    accum.push('/');
+                                    let target = accum.clone();
+                                    let r = ui.allocate_exact_size(Vec2::new(10.0, 14.0), Sense::hover()).0;
+                                    draw_icon(ui.painter(), r, Icon::ChevronRight, GlassPalette::TEXT_MUTED);
+                                    if ui.add(egui::Button::new(RichText::new(seg).size(12.2)).frame(false)).clicked() {
+                                        self.panes[pane_idx].active_mut().navigate(PaneLocation::Archive { archive_path: archive_path.clone(), inner_dir: target }, self.config.show_hidden, self.config.sort_by, self.config.sort_order);
+                                    }
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.small_button(RichText::new("Extract").color(GlassPalette::ACCENT_EMERALD)).clicked() {
+                                        extract_archive_target = Some(archive_path.clone());
+                                    }
+                                });
+                            }
                         }
-                    });
-                }
-            }
+                        if !matches!(self.panes[pane_idx].active().location, PaneLocation::Archive { .. }) {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if icon_button(ui, Icon::Rename, 22.0, false, "Edit Path (Ctrl+L)").clicked() {
+                                    self.panes[pane_idx].editing_path = true;
+                                    self.panes[pane_idx].path_input = match &self.panes[pane_idx].active().location {
+                                        PaneLocation::ThisPc => String::new(),
+                                        PaneLocation::Dir(p) => p.display().to_string(),
+                                        PaneLocation::Archive { archive_path, .. } => archive_path.display().to_string(),
+                                    };
+                                }
+                            });
+                        }
+                    }
+                });
+            });
         });
 
         if let Some(arch) = extract_archive_target {
@@ -3281,59 +3320,94 @@ impl GlassExplorerApp {
             PaneLocation::Archive { .. }
         );
 
-        ui.horizontal(|ui| {
-            if in_archive {
-                ui.label(
-                    RichText::new("Archive Browser (read-only) — press Backspace/h to exit")
-                        .size(11.0)
-                        .color(GlassPalette::ACCENT_INDIGO),
-                );
-            } else {
-                for (col, label) in [
-                    (SortBy::Name, "Name"),
-                    (SortBy::Modified, "Modified"),
-                    (SortBy::Extension, "Type"),
-                    (SortBy::Size, "Size"),
-                ] {
-                    let active = self.config.sort_by == col;
-                    let arrow = if active {
-                        if self.config.sort_order == SortOrder::Ascending {
-                            " ▲"
-                        } else {
-                            " ▼"
-                        }
-                    } else {
-                        ""
-                    };
-                    if ui.selectable_label(active, format!("{label}{arrow}")).clicked() {
-                        if active {
-                            self.config.sort_order = match self.config.sort_order {
-                                SortOrder::Ascending => SortOrder::Descending,
-                                SortOrder::Descending => SortOrder::Ascending,
-                            };
-                        } else {
-                            self.config.sort_by = col;
-                            self.config.sort_order = SortOrder::Ascending;
-                        }
-                        sort_entries(
-                            &mut self.panes[pane_idx].active_mut().entries,
-                            self.config.sort_by,
-                            self.config.sort_order,
-                        );
-                    }
-                }
+        let full_w = ui.available_width();
+        let size_col_w = 82.0_f32;
+        let type_col_w = 96.0_f32;
+        let date_col_w = 132.0_f32;
+        let show_date = full_w > 520.0;
+        let show_type = full_w > 400.0;
+
+        let (hdr_rect, _) = ui.allocate_exact_size(Vec2::new(full_w, 26.0), Sense::hover());
+        ui.painter().line_segment(
+            [Pos2::new(hdr_rect.min.x, hdr_rect.max.y), Pos2::new(hdr_rect.max.x, hdr_rect.max.y)],
+            egui::Stroke::new(1.0_f32, GlassPalette::DIVIDER),
+        );
+
+        let size_x0 = hdr_rect.max.x - size_col_w;
+        let type_x0 = size_x0 - if show_type { type_col_w } else { 0.0 };
+        let date_x0 = type_x0 - if show_date { date_col_w } else { 0.0 };
+
+        let mut click_sort: Option<SortBy> = None;
+        let draw_col_hdr = |ui: &mut egui::Ui, x0: f32, x1: f32, label: &str, col: SortBy| {
+            let cr = Rect::from_min_max(Pos2::new(x0, hdr_rect.min.y), Pos2::new(x1, hdr_rect.max.y));
+            let resp = ui.interact(cr, ui.id().with(("col_hdr", pane_idx, label)), Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(cr, CornerRadius::same(3), GlassPalette::ROW_HOVER);
             }
-        });
-        ui.separator();
+            let active = self.config.sort_by == col;
+            let fg = if active { GlassPalette::TEXT_PRIMARY } else { GlassPalette::TEXT_SECONDARY };
+            ui.painter().text(
+                Pos2::new(x0 + 8.0, cr.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::FontId::proportional(11.8),
+                fg,
+            );
+            if active {
+                let icon = if self.config.sort_order == SortOrder::Ascending {
+                    Icon::ChevronUp
+                } else {
+                    Icon::ChevronDown
+                };
+                draw_icon(
+                    ui.painter(),
+                    Rect::from_center_size(Pos2::new(x0 + 8.0 + label.len() as f32 * 6.8 + 10.0, cr.center().y), Vec2::splat(10.0)),
+                    icon,
+                    GlassPalette::TEXT_PRIMARY,
+                );
+            }
+            if x0 > hdr_rect.min.x + 1.0 {
+                ui.painter().line_segment(
+                    [Pos2::new(x0, hdr_rect.min.y + 5.0), Pos2::new(x0, hdr_rect.max.y - 5.0)],
+                    egui::Stroke::new(1.0_f32, GlassPalette::DIVIDER),
+                );
+            }
+            if resp.clicked() {
+                return Some(col);
+            }
+            None
+        };
+
+        if let Some(c) = draw_col_hdr(ui, hdr_rect.min.x, date_x0, "Name", SortBy::Name) { click_sort = Some(c); }
+        if show_date {
+            if let Some(c) = draw_col_hdr(ui, date_x0, type_x0, "Date modified", SortBy::Modified) { click_sort = Some(c); }
+        }
+        if show_type {
+            if let Some(c) = draw_col_hdr(ui, type_x0, size_x0, "Type", SortBy::Extension) { click_sort = Some(c); }
+        }
+        if let Some(c) = draw_col_hdr(ui, size_x0, hdr_rect.max.x, "Size", SortBy::Size) { click_sort = Some(c); }
+
+        if let Some(col) = click_sort {
+            if self.config.sort_by == col {
+                self.config.sort_order = match self.config.sort_order {
+                    SortOrder::Ascending => SortOrder::Descending,
+                    SortOrder::Descending => SortOrder::Ascending,
+                };
+            } else {
+                self.config.sort_by = col;
+                self.config.sort_order = SortOrder::Ascending;
+            }
+            sort_entries(&mut self.panes[pane_idx].active_mut().entries, self.config.sort_by, self.config.sort_order);
+        }
 
         if let Some(err) = &self.panes[pane_idx].active().error {
+            ui.add_space(6.0);
             ui.label(RichText::new(err).color(GlassPalette::ACCENT_ROSE));
             return;
         }
 
         let entries = self.panes[pane_idx].active().entries.clone();
         let archive_entries = self.panes[pane_idx].active().archive_view_entries.clone();
-        let stagger_t = self.panes[pane_idx].active().stagger_elapsed;
         let focused = self.panes[pane_idx].active().focused_idx;
         let selected = self.panes[pane_idx].active().selected.clone();
         let scroll_to = self.panes[pane_idx].active().scroll_to_focused;
@@ -3343,135 +3417,96 @@ impl GlassExplorerApp {
         let mut double_click: Option<usize> = None;
         let mut ctx_action: Option<ContextAction> = None;
 
-        let pill_rect = self.panes[pane_idx].active().selection_spring.rect();
-        draw_glow_pill(ui.painter(), pill_rect, GlassPalette::ACCENT_CYAN, 0.75);
-
         egui::ScrollArea::vertical()
             .id_salt(("file_list", pane_idx))
             .auto_shrink([false, false])
-            .show_rows(ui, 26.0, entries.len(), |ui, row_range| {
+            .show_rows(ui, 27.0, entries.len(), |ui, row_range| {
                 for idx in row_range {
                     let e = &entries[idx];
-                    let reveal = stagger_progress(stagger_t, idx, 0.012, 0.16);
                     let row_w = ui.available_width();
-                    let (rect, resp) =
-                        ui.allocate_exact_size(Vec2::new(row_w, 26.0), Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 27.0), Sense::click());
 
                     let is_sel = selected.contains(&idx);
                     let is_foc = focused == Some(idx);
-                    if is_foc {
-                        self.panes[pane_idx]
-                            .active_mut()
-                            .selection_spring
-                            .set_target(rect);
-                        if scroll_to {
-                            resp.scroll_to_me(Some(Align::Center));
-                        }
+                    if is_foc && scroll_to {
+                        resp.scroll_to_me(Some(Align::Center));
                     }
 
-                    if resp.hovered() && !is_sel {
-                        ui.painter().rect_filled(
-                            rect,
-                            CornerRadius::same(6),
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 10),
-                        );
+                    if is_sel || is_foc {
+                        draw_glow_pill(ui.painter(), rect, GlassPalette::ACCENT_BLUE, if is_sel { 1.0 } else { 0.65 });
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(rect, CornerRadius::same(4), GlassPalette::ROW_HOVER);
                     }
-
-                    let alpha = (reveal * 255.0).round().clamp(0.0, 255.0) as u8;
-                    let icon = entry_glyph(e);
-                    let icon_col = entry_color(e);
-                    let shift_x = (1.0 - reveal) * 10.0;
 
                     if !in_archive {
                         if let Some(tex) = self.icon_cache.get_icon(ui.ctx(), &e.path, e.is_dir()) {
-                            let icon_rect = Rect::from_center_size(
-                                Pos2::new(rect.min.x + 18.0 + shift_x, rect.center().y),
-                                Vec2::splat(16.0),
-                            );
-                            ui.painter().image(
-                                tex.id(),
-                                icon_rect,
-                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                Color32::from_white_alpha(alpha),
-                            );
+                            let icon_rect = Rect::from_center_size(Pos2::new(rect.min.x + 17.0, rect.center().y), Vec2::splat(16.0));
+                            ui.painter().image(tex.id(), icon_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                         } else {
-                            ui.painter().text(
-                                Pos2::new(rect.min.x + 12.0 + shift_x, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                icon,
-                                egui::FontId::proportional(14.0),
-                                icon_col.gamma_multiply(reveal),
-                            );
+                            let ic = if e.is_dir() { Icon::Folder } else if is_archive_path(&e.path) { Icon::Archive } else { Icon::File };
+                            draw_icon(ui.painter(), Rect::from_center_size(Pos2::new(rect.min.x + 17.0, rect.center().y), Vec2::splat(15.0)), ic, entry_color(e));
                         }
                     } else {
+                        let ic = if e.is_dir() { Icon::Folder } else { Icon::Archive };
+                        draw_icon(ui.painter(), Rect::from_center_size(Pos2::new(rect.min.x + 17.0, rect.center().y), Vec2::splat(15.0)), ic, entry_color(e));
+                    }
+
+                    let name_clip = ui.painter().with_clip_rect(Rect::from_min_max(Pos2::new(rect.min.x + 30.0, rect.min.y), Pos2::new(date_x0 - 6.0, rect.max.y)));
+                    name_clip.text(
+                        Pos2::new(rect.min.x + 32.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        &e.name,
+                        egui::FontId::proportional(12.6),
+                        if is_sel || is_foc { Color32::WHITE } else { GlassPalette::TEXT_PRIMARY },
+                    );
+
+                    if show_date {
                         ui.painter().text(
-                            Pos2::new(rect.min.x + 12.0 + shift_x, rect.center().y),
+                            Pos2::new(date_x0 + 8.0, rect.center().y),
                             egui::Align2::LEFT_CENTER,
-                            icon,
-                            egui::FontId::proportional(14.0),
-                            icon_col.gamma_multiply(reveal),
+                            &e.modified_str,
+                            egui::FontId::proportional(11.6),
+                            GlassPalette::TEXT_SECONDARY,
                         );
                     }
 
-                    ui.painter().text(
-                        Pos2::new(rect.min.x + 36.0 + shift_x, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        &e.name,
-                        egui::FontId::proportional(13.0),
-                        Color32::from_rgba_unmultiplied(238, 242, 249, alpha),
-                    );
+                    if show_type {
+                        let kind_label = if in_archive {
+                            archive_entries
+                                .get(idx)
+                                .map(|ae| if ae.is_dir { "File folder".to_string() } else { compression_method_label(ae.method).to_string() })
+                                .unwrap_or_default()
+                        } else if e.is_dir() {
+                            "File folder".to_string()
+                        } else if e.extension.is_empty() {
+                            "File".to_string()
+                        } else {
+                            format!("{} file", e.extension.to_uppercase())
+                        };
+                        ui.painter().text(
+                            Pos2::new(type_x0 + 8.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            kind_label,
+                            egui::FontId::proportional(11.6),
+                            GlassPalette::TEXT_SECONDARY,
+                        );
+                    }
 
-                    let kind_label = if in_archive {
-                        archive_entries
-                            .get(idx)
-                            .map(|ae| {
-                                if ae.is_dir {
-                                    "Folder".to_string()
-                                } else {
-                                    format!("{} ({:08X})", compression_method_label(ae.method), ae.crc32)
-                                }
-                            })
-                            .unwrap_or_default()
-                    } else if e.is_dir() {
-                        "Folder".to_string()
-                    } else if e.extension.is_empty() {
-                        "File".to_string()
-                    } else {
-                        e.extension.to_uppercase()
-                    };
-                    ui.painter().text(
-                        Pos2::new(rect.max.x - 210.0, rect.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        &e.modified_str,
-                        egui::FontId::proportional(11.5),
-                        GlassPalette::TEXT_MUTED,
-                    );
-                    ui.painter().text(
-                        Pos2::new(rect.max.x - 105.0, rect.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        kind_label,
-                        egui::FontId::proportional(10.5),
-                        GlassPalette::TEXT_MUTED,
-                    );
                     let size_text = if in_archive {
                         archive_entries
                             .get(idx)
-                            .map(|ae| {
-                                if ae.is_dir {
-                                    "<DIR>".to_string()
-                                } else {
-                                    format_bytes(ae.uncompressed_size)
-                                }
-                            })
+                            .map(|ae| if ae.is_dir { String::new() } else { format_bytes(ae.uncompressed_size) })
                             .unwrap_or_else(|| e.format_size())
+                    } else if e.is_dir() {
+                        String::new()
                     } else {
                         e.format_size()
                     };
                     ui.painter().text(
-                        Pos2::new(rect.max.x - 12.0, rect.center().y),
+                        Pos2::new(rect.max.x - 10.0, rect.center().y),
                         egui::Align2::RIGHT_CENTER,
                         size_text,
-                        egui::FontId::monospace(11.5),
+                        egui::FontId::proportional(11.6),
                         GlassPalette::TEXT_SECONDARY,
                     );
 
@@ -3535,13 +3570,18 @@ impl GlassExplorerApp {
                             );
                         }
 
-                        ui.painter().text(
-                            Pos2::new(rect.center().x, rect.min.y + 30.0),
-                            egui::Align2::CENTER_CENTER,
-                            entry_glyph(e),
-                            egui::FontId::proportional(28.0),
-                            entry_color(e),
-                        );
+                        if !in_archive {
+                            if let Some(tex) = self.icon_cache.get_icon_large(ui.ctx(), &e.path, e.is_dir()) {
+                                let ir = Rect::from_center_size(Pos2::new(rect.center().x, rect.min.y + 34.0), Vec2::splat(34.0));
+                                ui.painter().image(tex.id(), ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                            } else {
+                                let ic = if e.is_dir() { Icon::Folder } else if is_archive_path(&e.path) { Icon::Archive } else { Icon::File };
+                                draw_icon(ui.painter(), Rect::from_center_size(Pos2::new(rect.center().x, rect.min.y + 34.0), Vec2::splat(28.0)), ic, entry_color(e));
+                            }
+                        } else {
+                            let ic = if e.is_dir() { Icon::Folder } else { Icon::Archive };
+                            draw_icon(ui.painter(), Rect::from_center_size(Pos2::new(rect.center().x, rect.min.y + 34.0), Vec2::splat(28.0)), ic, entry_color(e));
+                        }
 
                         let short_name: String = if e.name.chars().count() > 15 {
                             format!("{}…", e.name.chars().take(14).collect::<String>())

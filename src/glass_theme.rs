@@ -1,34 +1,26 @@
-//! Rust-Glass Liquid Glass visual design system & Win32 DWM backdrop controller.
-//!
-//! Delivers multi-layer translucent obsidian surfaces with curved specular
-//! top-edge sheen, crisp inner Fresnel rims, soft layered shadows, and vector
-//! telemetry helpers (sparklines, ring gauges, micro bars, battery glyphs).
+//! WinRust-inspired clean matte obsidian design system + optional DWM backdrop.
+//! Loads native Windows `Segoe UI` and `Consolas` fonts for razor-sharp typography.
 
-use egui::{
-    epaint::PathShape, Color32, CornerRadius, Margin, Mesh, Painter, Pos2, Rect, Shape, Stroke,
-    StrokeKind, Vec2,
-};
+use std::sync::Arc;
 
-/// Supported Win32 DWM glass backdrop styles.
+use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlassStyle {
-    /// Deep obsidian acrylic (`DWMSBT_TRANSIENTWINDOW` = 3)
     ObsidianAcrylic,
-    /// Windows 11 Mica dark (`DWMSBT_MAINWINDOW` = 2)
     MicaDark,
-    /// Tabbed Mica (`DWMSBT_TABBEDWINDOW` = 4)
     TabbedMica,
-    /// Pure software dark glass fallback
     FrostedSlate,
 }
 
 impl GlassStyle {
     pub fn label(self) -> &'static str {
         match self {
-            Self::ObsidianAcrylic => "Obsidian Acrylic",
+            Self::ObsidianAcrylic => "Matte Dark",
             Self::MicaDark => "Mica Dark",
             Self::TabbedMica => "Tabbed Mica",
-            Self::FrostedSlate => "Frosted Slate",
+            Self::FrostedSlate => "Obsidian Glass",
         }
     }
 
@@ -40,410 +32,235 @@ impl GlassStyle {
             Self::FrostedSlate => Self::ObsidianAcrylic,
         }
     }
+
+    pub fn backdrop_type(self) -> i32 {
+        match self {
+            Self::ObsidianAcrylic => 2, // Mica subtle (clean, no muddy wash)
+            Self::MicaDark => 2,
+            Self::TabbedMica => 4,
+            Self::FrostedSlate => 3, // Acrylic
+        }
+    }
 }
 
-/// Core Rust-Glass Liquid Glass palette constants.
+/// Clean WinRust matte dark palette (no garish neon bubbles or washed-out gradients).
 pub struct GlassPalette;
 
 impl GlassPalette {
-    pub const OBSIDIAN_DEEP: Color32 = Color32::from_rgba_premultiplied(4, 6, 10, 222);
-    pub const OBSIDIAN_GLASS: Color32 = Color32::from_rgba_premultiplied(9, 11, 17, 198);
-    pub const BG_BASE: Color32 = Color32::from_rgba_premultiplied(8, 10, 16, 175);
-    pub const PANEL_DARK: Color32 = Color32::from_rgba_premultiplied(13, 17, 26, 185);
-    pub const PANEL_ELEVATED: Color32 = Color32::from_rgba_premultiplied(20, 26, 38, 205);
-    pub const PANEL_CARD: Color32 = Color32::from_rgba_premultiplied(24, 30, 44, 155);
-    pub const RIM_LIGHT: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 28);
-    pub const RIM_SUBTLE: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 14);
-    pub const FRESNEL_TOP: Color32 = Color32::from_rgba_premultiplied(50, 52, 56, 56);
-    pub const FRESNEL_SIDE: Color32 = Color32::from_rgba_premultiplied(19, 21, 24, 24);
-    pub const SPECULAR_STRONG: Color32 = Color32::from_rgba_premultiplied(62, 62, 62, 62);
-    pub const SHADOW_DARK: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 115);
+    pub const BG_BASE: Color32 = Color32::from_rgb(20, 20, 22);         // #141416 main canvas
+    pub const BG_SIDEBAR: Color32 = Color32::from_rgb(24, 24, 27);      // #18181B sidebar
+    pub const BG_CHROME: Color32 = Color32::from_rgb(27, 27, 31);       // #1B1B1F toolbar/tabs
+    pub const PANEL_DARK: Color32 = Color32::from_rgb(24, 24, 27);      // #18181B
+    pub const PANEL_CARD: Color32 = Color32::from_rgb(31, 31, 36);      // #1F1F24 cards
+    pub const PANEL_ELEVATED: Color32 = Color32::from_rgb(36, 36, 42);  // #24242A popovers
 
-    pub const ACCENT_CYAN: Color32 = Color32::from_rgb(56, 189, 248);
+    pub const ROW_HOVER: Color32 = Color32::from_rgb(34, 34, 39);         // clean subtle hover
+    pub const ROW_SELECTED: Color32 = Color32::from_rgb(30, 44, 68);      // crisp calm blue-slate selection
+
+    pub const RIM_LIGHT: Color32 = Color32::from_rgb(48, 48, 56);         // subtle 1px border (no invalid premul alpha!)
+    pub const RIM_SUBTLE: Color32 = Color32::from_rgb(36, 36, 42);        // subtle hairline border
+    pub const DIVIDER: Color32 = Color32::from_rgb(39, 39, 44);           // #27272C hairline
+
+    pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(236, 238, 242); // #ECEEF2
+    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(168, 174, 186);
+    pub const TEXT_MUTED: Color32 = Color32::from_rgb(112, 118, 130);
+
+    pub const ACCENT_CYAN: Color32 = Color32::from_rgb(59, 130, 246);   // Clean WinRust blue
+    pub const ACCENT_BLUE: Color32 = Color32::from_rgb(59, 130, 246);
     pub const ACCENT_INDIGO: Color32 = Color32::from_rgb(129, 140, 248);
-    pub const ACCENT_VIOLET: Color32 = Color32::from_rgb(167, 139, 250);
-    pub const ACCENT_EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
-    pub const ACCENT_AMBER: Color32 = Color32::from_rgb(251, 191, 36);
-    pub const ACCENT_ROSE: Color32 = Color32::from_rgb(251, 113, 133);
-
-    pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(238, 242, 249);
-    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(156, 168, 190);
-    pub const TEXT_MUTED: Color32 = Color32::from_rgb(98, 112, 136);
+    pub const ACCENT_VIOLET: Color32 = Color32::from_rgb(139, 92, 246);
+    pub const ACCENT_EMERALD: Color32 = Color32::from_rgb(34, 197, 94);
+    pub const ACCENT_AMBER: Color32 = Color32::from_rgb(245, 158, 11);
+    pub const ACCENT_ROSE: Color32 = Color32::from_rgb(239, 68, 68);
 }
 
-#[inline]
-fn with_alpha(c: Color32, a: u8) -> Color32 {
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+/// Loads native Windows `Segoe UI` and `Consolas` fonts for crisp native Windows rendering.
+pub fn load_windows_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+
+    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+        fonts.font_data.insert("segoe_ui".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "segoe_ui".to_owned());
+    }
+    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\consola.ttf") {
+        fonts.font_data.insert("consolas".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .insert(0, "consolas".to_owned());
+    }
+
+    ctx.set_fonts(fonts);
 }
 
-#[inline]
-fn scale_alpha(a: u8, factor: f32) -> u8 {
-    (a as f32 * factor).round().clamp(0.0_f32, 255.0_f32) as u8
-}
+/// Configures `egui` visuals to match clean native WinRust dark styling.
+pub fn apply_egui_glass_style(ctx: &egui::Context, _style: GlassStyle) {
+    load_windows_fonts(ctx);
 
-/// Applies transparent dark Liquid Glass visuals to `egui::Context` so Win32 DWM glass shows through.
-pub fn apply_egui_glass_style(ctx: &egui::Context, style_mode: GlassStyle) {
     let mut visuals = egui::Visuals::dark();
-    let base_alpha = match style_mode {
-        GlassStyle::ObsidianAcrylic => 136,
-        GlassStyle::MicaDark => 152,
-        GlassStyle::TabbedMica => 148,
-        GlassStyle::FrostedSlate => 228,
-    };
-    visuals.panel_fill = Color32::from_rgba_unmultiplied(8, 11, 18, base_alpha);
-    visuals.window_fill = Color32::from_rgba_unmultiplied(12, 16, 26, 224);
-    visuals.extreme_bg_color = Color32::from_rgba_unmultiplied(5, 7, 12, 208);
-    visuals.faint_bg_color = Color32::from_rgba_unmultiplied(255, 255, 255, 8);
-    visuals.window_stroke = Stroke::new(1.0_f32, GlassPalette::RIM_LIGHT);
-    visuals.window_corner_radius = CornerRadius::same(14);
-    visuals.menu_corner_radius = CornerRadius::same(12);
+    visuals.dark_mode = true;
+    visuals.panel_fill = GlassPalette::BG_BASE;
+    visuals.window_fill = GlassPalette::PANEL_ELEVATED;
+    visuals.extreme_bg_color = Color32::from_rgb(16, 16, 18);
+    visuals.faint_bg_color = Color32::from_rgb(26, 26, 30);
+    visuals.window_corner_radius = CornerRadius::same(8);
+    visuals.window_stroke = Stroke::new(1.0_f32, GlassPalette::DIVIDER);
 
     visuals.widgets.noninteractive.bg_fill = Color32::TRANSPARENT;
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, GlassPalette::TEXT_SECONDARY);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, GlassPalette::DIVIDER);
 
-    visuals.widgets.inactive.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 11);
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 8);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 16));
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(35, 35, 40);
+    visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, GlassPalette::TEXT_PRIMARY);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(9);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(5);
+    visuals.widgets.inactive.bg_stroke = Stroke::NONE;
 
-    visuals.widgets.hovered.bg_fill = Color32::from_rgba_unmultiplied(56, 189, 248, 30);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgba_unmultiplied(56, 189, 248, 22);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(125, 211, 252, 95));
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.2_f32, GlassPalette::TEXT_PRIMARY);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(9);
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(46, 46, 53);
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 16);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(5);
 
-    visuals.widgets.active.bg_fill = Color32::from_rgba_unmultiplied(56, 189, 248, 50);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, GlassPalette::ACCENT_CYAN);
-    visuals.widgets.active.corner_radius = CornerRadius::same(9);
+    visuals.widgets.active.bg_fill = Color32::from_rgba_unmultiplied(59, 130, 246, 42);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, GlassPalette::ACCENT_BLUE);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.widgets.active.corner_radius = CornerRadius::same(5);
 
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(56, 189, 248, 56);
-    visuals.selection.stroke = Stroke::new(1.0_f32, GlassPalette::ACCENT_CYAN);
-
-    ctx.set_visuals(visuals);
+    visuals.selection.bg_fill = GlassPalette::ROW_SELECTED;
+    visuals.selection.stroke = Stroke::new(1.0_f32, GlassPalette::ACCENT_BLUE);
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(6.0_f32, 4.0_f32);
-    style.spacing.button_padding = Vec2::new(10.0_f32, 5.0_f32);
-    style.spacing.window_margin = Margin::same(10);
+    style.spacing.button_padding = Vec2::new(9.0_f32, 4.0_f32);
+    style.spacing.scroll.bar_width = 7.0_f32;
+    style.spacing.scroll.floating = true;
+    style.visuals = visuals;
     ctx.set_style(style);
 }
 
-/// Draw a multi-pass soft drop shadow beneath a floating glass surface.
-pub fn draw_soft_shadow(painter: &Painter, rect: Rect, rounding: f32, elevation: f32) {
-    if elevation <= 0.01_f32 || rect.width() < 4.0_f32 || rect.height() < 4.0_f32 {
+pub fn draw_soft_shadow(painter: &egui::Painter, rect: Rect, rounding: f32, elevation: f32) {
+    let e = elevation.clamp(0.0_f32, 1.5_f32);
+    if e <= 0.01_f32 {
         return;
     }
-    let e = elevation.clamp(0.0_f32, 2.5_f32);
-    let layers: [(f32, f32, u8); 3] = [
-        (2.0_f32 * e, 1.5_f32 * e, 48),
-        (5.5_f32 * e, 3.5_f32 * e, 28),
-        (10.0_f32 * e, 6.0_f32 * e, 14),
-    ];
-    for (spread, y_off, alpha) in layers {
-        let s_rect = Rect::from_min_max(
-            Pos2::new(rect.min.x - spread, rect.min.y - spread * 0.45_f32 + y_off),
-            Pos2::new(rect.max.x + spread, rect.max.y + spread * 0.75_f32 + y_off),
-        );
-        let r = (rounding + spread * 0.7_f32).clamp(0.0_f32, 255.0_f32) as u8;
-        painter.rect_filled(
-            s_rect,
-            CornerRadius::same(r),
-            Color32::from_rgba_unmultiplied(0, 0, 0, scale_alpha(alpha, e.min(1.4_f32))),
-        );
-    }
-}
-
-/// Draw a curved specular top-edge sheen following a rounded rectangle's corners.
-pub fn draw_curved_specular(painter: &Painter, rect: Rect, rounding: f32, intensity: f32) {
-    if intensity <= 0.01_f32 || rect.width() < 14.0_f32 || rect.height() < 10.0_f32 {
-        return;
-    }
-    let r = rounding.min(rect.width() * 0.5_f32).min(rect.height() * 0.5_f32);
-    let top_band_h = (rect.height() * 0.36_f32).clamp(4.0_f32, 28.0_f32);
-
-    // Soft glossy upper wash clipped visually inside the top corners
-    let inset_x = (r * 0.32_f32).max(2.0_f32);
-    let wash_rect = Rect::from_min_max(
-        Pos2::new(rect.min.x + inset_x, rect.min.y + 1.0_f32),
-        Pos2::new(rect.max.x - inset_x, rect.min.y + top_band_h),
+    let sh = rect.expand(4.0_f32 * e).translate(Vec2::new(0.0_f32, 3.0_f32 * e));
+    painter.rect_filled(
+        sh,
+        CornerRadius::same((rounding + 4.0_f32 * e).round().clamp(0.0_f32, 255.0_f32) as u8),
+        Color32::from_rgba_unmultiplied(0, 0, 0, (48.0_f32 * e).round() as u8),
     );
-    if wash_rect.width() > 6.0_f32 && wash_rect.height() > 2.0_f32 {
-        let mut mesh = Mesh::default();
-        let top_c = Color32::from_rgba_unmultiplied(
-            232,
-            242,
-            255,
-            scale_alpha(30, intensity),
-        );
-        let bot_c = Color32::from_rgba_unmultiplied(232, 242, 255, 0);
-        let base = mesh.vertices.len() as u32;
-        mesh.colored_vertex(wash_rect.left_top(), top_c);
-        mesh.colored_vertex(wash_rect.right_top(), top_c);
-        mesh.colored_vertex(wash_rect.right_bottom(), bot_c);
-        mesh.colored_vertex(wash_rect.left_bottom(), bot_c);
-        mesh.add_triangle(base, base + 1, base + 2);
-        mesh.add_triangle(base, base + 2, base + 3);
-        painter.add(Shape::mesh(mesh));
-    }
-
-    // Crisp curved Fresnel specular arc across top-left corner, flat top, and top-right corner
-    let arc_steps = 5_usize;
-    let arc_r = (r - 1.0_f32).max(2.0_f32);
-    let mut pts = Vec::with_capacity(arc_steps * 2 + 2);
-    let y_top = rect.min.y + 1.0_f32;
-    let lc = Pos2::new(rect.min.x + 1.0_f32 + arc_r, y_top + arc_r);
-    let rc = Pos2::new(rect.max.x - 1.0_f32 - arc_r, y_top + arc_r);
-
-    if arc_r > 2.5_f32 && rect.width() > arc_r * 2.2_f32 {
-        for i in 0..=arc_steps {
-            let t = i as f32 / arc_steps as f32;
-            let ang = std::f32::consts::PI * (1.28_f32 + t * 0.22_f32);
-            pts.push(Pos2::new(lc.x + ang.cos() * arc_r, lc.y + ang.sin() * arc_r));
-        }
-        for i in 0..=arc_steps {
-            let t = i as f32 / arc_steps as f32;
-            let ang = std::f32::consts::PI * (1.5_f32 + t * 0.22_f32);
-            pts.push(Pos2::new(rc.x + ang.cos() * arc_r, rc.y + ang.sin() * arc_r));
-        }
-    } else {
-        let inset = r.max(4.0_f32).min(rect.width() * 0.25_f32);
-        pts.push(Pos2::new(rect.min.x + inset, y_top));
-        pts.push(Pos2::new(rect.max.x - inset, y_top));
-    }
-
-    if pts.len() >= 2 {
-        painter.add(Shape::Path(PathShape::line(
-            pts,
-            Stroke::new(
-                1.0_f32,
-                Color32::from_rgba_unmultiplied(240, 246, 255, scale_alpha(66, intensity)),
-            ),
-        )));
-    }
 }
 
-/// Draw a full **MasterKPG/rust-glass Liquid Glass** panel with multi-layer
-/// obsidian fill, soft elevation shadow, subtle lower depth gradient, caustic
-/// accent tint, curved top-edge specular sheen, and crisp inner Fresnel rim.
+pub fn draw_curved_specular(painter: &egui::Painter, rect: Rect, _rounding: f32, intensity: f32) {
+    // Crisp 1px top highlight instead of muddy white gradient wash
+    let a = (intensity * 45.0_f32).round().clamp(0.0_f32, 255.0_f32) as u8;
+    painter.line_segment(
+        [Pos2::new(rect.min.x + 8.0_f32, rect.min.y + 0.5_f32), Pos2::new(rect.max.x - 8.0_f32, rect.min.y + 0.5_f32)],
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, a)),
+    );
+}
+
 pub fn draw_liquid_glass_panel(
-    painter: &Painter,
+    painter: &egui::Painter,
     rect: Rect,
     rounding: u8,
     fill: Color32,
     border: Color32,
-    accent_tint: Color32,
+    _accent_tint: Color32,
     elevation: f32,
 ) {
     if rect.width() < 2.0_f32 || rect.height() < 2.0_f32 {
         return;
     }
+    if elevation > 0.05_f32 {
+        draw_soft_shadow(painter, rect, rounding as f32, elevation);
+    }
     let cr = CornerRadius::same(rounding);
-    let r_f = rounding as f32;
-
-    // 1. Soft multi-layer elevation shadow
-    if elevation > 0.01_f32 {
-        draw_soft_shadow(painter, rect, r_f, elevation);
-    }
-
-    // 2. Primary translucent obsidian base
     painter.rect_filled(rect, cr, fill);
-
-    // 3. Convex vertical shade gradient (slightly cooler light top, deeper obsidian bottom)
-    if rect.height() > 16.0_f32 && rect.width() > 16.0_f32 {
-        let inset_r = r_f * 0.25_f32;
-        let grad_rect = Rect::from_min_max(
-            Pos2::new(rect.min.x + inset_r, rect.min.y + 1.0_f32),
-            Pos2::new(rect.max.x - inset_r, rect.max.y - 1.0_f32),
-        );
-        let mut mesh = Mesh::default();
-        let top_tint = with_alpha(accent_tint, 14);
-        let mid_c = Color32::TRANSPARENT;
-        let bot_shade = Color32::from_rgba_unmultiplied(2, 4, 8, 38);
-        let mid_y = grad_rect.min.y + grad_rect.height() * 0.45_f32;
-        let base = mesh.vertices.len() as u32;
-        mesh.colored_vertex(grad_rect.left_top(), top_tint);
-        mesh.colored_vertex(grad_rect.right_top(), Color32::from_rgba_unmultiplied(255, 255, 255, 6));
-        mesh.colored_vertex(Pos2::new(grad_rect.right(), mid_y), mid_c);
-        mesh.colored_vertex(Pos2::new(grad_rect.left(), mid_y), mid_c);
-        mesh.colored_vertex(grad_rect.right_bottom(), bot_shade);
-        mesh.colored_vertex(grad_rect.left_bottom(), bot_shade);
-        mesh.add_triangle(base, base + 1, base + 2);
-        mesh.add_triangle(base, base + 2, base + 3);
-        mesh.add_triangle(base + 3, base + 2, base + 4);
-        mesh.add_triangle(base + 3, base + 4, base + 5);
-        painter.add(Shape::mesh(mesh));
-    }
-
-    // 4. Curved specular top-edge sheen
-    draw_curved_specular(painter, rect, r_f, 0.85_f32);
-
-    // 5. Crisp inner Fresnel rim (1px inset)
-    if rect.width() > 8.0_f32 && rect.height() > 8.0_f32 {
-        let inner_cr = CornerRadius::same(rounding.saturating_sub(1));
-        painter.rect_stroke(
-            rect.shrink(1.0_f32),
-            inner_cr,
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(220, 234, 255, 16)),
-            StrokeKind::Inside,
-        );
-    }
-
-    // 6. Outer hairline border
     painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, border), StrokeKind::Inside);
 }
 
-/// Draw a translucent Liquid Glass panel (backwards-compatible helper).
-pub fn draw_glass_panel(
-    painter: &Painter,
-    rect: Rect,
-    rounding: u8,
-    fill: Color32,
-    border: Color32,
-    top_specular: bool,
-) {
-    if top_specular {
-        draw_liquid_glass_panel(
-            painter,
-            rect,
-            rounding,
-            fill,
-            border,
-            Color32::from_rgb(160, 195, 255),
-            0.35_f32,
-        );
-    } else {
-        let cr = CornerRadius::same(rounding);
-        painter.rect_filled(rect, cr, fill);
-        painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, border), StrokeKind::Inside);
-    }
-}
-
-/// Draw a capsule-shaped Liquid Glass pill (ideal for Dynamic Island & floating chips).
 pub fn draw_liquid_pill(
-    painter: &Painter,
+    painter: &egui::Painter,
     rect: Rect,
     fill: Color32,
-    accent: Color32,
+    _accent: Color32,
     rim_alpha: u8,
     shadow_strength: f32,
 ) {
     if rect.width() < 4.0_f32 || rect.height() < 4.0_f32 {
         return;
     }
-    let r_f = (rect.height() * 0.5_f32).min(rect.width() * 0.5_f32).min(34.0_f32);
-    let r_u8 = r_f.round().clamp(0.0_f32, 255.0_f32) as u8;
-    let cr = CornerRadius::same(r_u8);
-
-    // Outer ambient shadow
-    if shadow_strength > 0.01_f32 {
-        draw_soft_shadow(painter, rect, r_f, shadow_strength);
-    }
-
-    // Subtle accent perimeter bloom
-    if accent.a() > 0 {
-        painter.rect_stroke(
-            rect.expand(0.8_f32),
-            CornerRadius::same(r_u8.saturating_add(1)),
-            Stroke::new(1.4_f32, with_alpha(accent, scale_alpha(accent.a(), 0.35_f32))),
-            StrokeKind::Outside,
-        );
-    }
-
-    // Translucent obsidian core
+    let r = (rect.height() * 0.5_f32).round().clamp(2.0_f32, 32.0_f32) as u8;
+    draw_soft_shadow(painter, rect, r as f32, shadow_strength);
+    let cr = CornerRadius::same(r);
     painter.rect_filled(rect, cr, fill);
-
-    // Curved specular sheen
-    draw_curved_specular(painter, rect, r_f, 1.0_f32);
-
-    // Inner Fresnel highlight ring
-    painter.rect_stroke(
-        rect.shrink(1.0_f32),
-        CornerRadius::same(r_u8.saturating_sub(1)),
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(230, 240, 255, rim_alpha / 2)),
-        StrokeKind::Inside,
-    );
-
-    // Outer crisp rim
     painter.rect_stroke(
         rect,
         cr,
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, rim_alpha)),
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, rim_alpha.min(36))),
         StrokeKind::Inside,
     );
 }
 
-/// Draw a glowing, spring-animated selection or active-tab pill.
-pub fn draw_glow_pill(painter: &Painter, rect: Rect, accent: Color32, intensity: f32) {
-    if rect.width() < 2.0_f32 || rect.height() < 2.0_f32 || intensity <= 0.01_f32 {
+pub fn draw_glass_panel(
+    painter: &egui::Painter,
+    rect: Rect,
+    rounding: u8,
+    fill: Color32,
+    border: Color32,
+    _specular: bool,
+) {
+    let cr = CornerRadius::same(rounding);
+    painter.rect_filled(rect, cr, fill);
+    painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+}
+
+/// Clean WinRust flat selected row highlight with crisp 2px left accent bar.
+pub fn draw_glow_pill(painter: &egui::Painter, rect: Rect, accent: Color32, intensity: f32) {
+    if rect.width() < 4.0_f32 || rect.height() < 4.0_f32 {
         return;
     }
-    let alpha_fill = (36.0_f32 * intensity).round().clamp(0.0_f32, 255.0_f32) as u8;
-    let alpha_stroke = (128.0_f32 * intensity).round().clamp(0.0_f32, 255.0_f32) as u8;
-    let alpha_glow = (20.0_f32 * intensity).round().clamp(0.0_f32, 255.0_f32) as u8;
-    let alpha_outer = (10.0_f32 * intensity).round().clamp(0.0_f32, 255.0_f32) as u8;
-
+    let cr = CornerRadius::same(4);
+    let a = (intensity * 32.0_f32).round().clamp(8.0_f32, 48.0_f32) as u8;
     painter.rect_filled(
-        rect.expand(4.0_f32),
-        CornerRadius::same(12),
-        with_alpha(accent, alpha_outer),
-    );
-    painter.rect_filled(
-        rect.expand(2.0_f32),
-        CornerRadius::same(10),
-        with_alpha(accent, alpha_glow),
-    );
-    painter.rect_filled(rect, CornerRadius::same(8), with_alpha(accent, alpha_fill));
-    draw_curved_specular(painter, rect, 8.0_f32, intensity * 0.45_f32);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(8),
-        Stroke::new(1.0_f32, with_alpha(accent, alpha_stroke)),
-        StrokeKind::Inside,
-    );
-}
-
-/// Draw an animated drive storage usage bar with threshold color coding.
-pub fn draw_storage_bar(painter: &Painter, rect: Rect, used_ratio: f32, animated_ratio: f32) {
-    let ratio = animated_ratio.clamp(0.0_f32, 1.0_f32);
-    let r = (rect.height() * 0.5_f32).round() as u8;
-    let cr = CornerRadius::same(r);
-    painter.rect_filled(rect, cr, Color32::from_rgba_unmultiplied(255, 255, 255, 16));
-    painter.rect_stroke(
         rect,
         cr,
-        Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 14)),
-        StrokeKind::Inside,
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), a),
     );
+    let bar = Rect::from_min_max(
+        Pos2::new(rect.min.x + 1.0_f32, rect.min.y + 4.0_f32),
+        Pos2::new(rect.min.x + 3.0_f32, rect.max.y - 4.0_f32),
+    );
+    painter.rect_filled(bar, CornerRadius::same(1), accent);
+}
 
-    if ratio > 0.005_f32 {
-        let bar_color = if used_ratio >= 0.90_f32 {
-            GlassPalette::ACCENT_ROSE
-        } else if used_ratio >= 0.75_f32 {
-            GlassPalette::ACCENT_AMBER
-        } else {
-            GlassPalette::ACCENT_CYAN
-        };
-        let fill_w = (rect.width() * ratio).max(rect.height()).min(rect.width());
-        let fill_rect = Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
-        painter.rect_filled(fill_rect, cr, bar_color);
-
-        // Specular highlight along top of progress bar
-        let hi_rect = Rect::from_min_size(
-            Pos2::new(fill_rect.min.x + 1.0_f32, fill_rect.min.y + 0.5_f32),
-            Vec2::new((fill_rect.width() - 2.0_f32).max(1.0_f32), (fill_rect.height() * 0.36_f32).max(1.0_f32)),
-        );
-        painter.rect_filled(
-            hi_rect,
-            cr,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 68),
-        );
+pub fn draw_storage_bar(painter: &egui::Painter, rect: Rect, _fraction: f32, animated_fraction: f32) {
+    let f = animated_fraction.clamp(0.0_f32, 1.0_f32);
+    let r = CornerRadius::same((rect.height() * 0.5_f32).round().max(1.0_f32) as u8);
+    painter.rect_filled(rect, r, Color32::from_rgb(48, 48, 54));
+    let fill_col = if f > 0.90_f32 {
+        GlassPalette::ACCENT_ROSE
+    } else if f > 0.78_f32 {
+        GlassPalette::ACCENT_AMBER
+    } else {
+        GlassPalette::ACCENT_BLUE
+    };
+    if f > 0.01_f32 {
+        let fill_w = (rect.width() * f).max(rect.height());
+        let fill = Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
+        painter.rect_filled(fill, r, fill_col);
     }
 }
 
-/// Draw a live telemetry sparkline with smooth area gradient fill and endpoint halo dot.
 pub fn draw_sparkline(
-    painter: &Painter,
+    painter: &egui::Painter,
     rect: Rect,
     samples: &[f32],
     max_value: f32,
@@ -451,87 +268,62 @@ pub fn draw_sparkline(
     fill_alpha: u8,
     show_dot: bool,
 ) {
-    if rect.width() < 12.0_f32 || rect.height() < 8.0_f32 {
+    if rect.width() < 4.0_f32 || rect.height() < 4.0_f32 {
         return;
     }
+    let clipped = painter.with_clip_rect(rect);
+    let max_v = max_value.max(1.0_f32);
 
-    // Subtle horizontal reference gridlines (25% / 50% / 75%)
-    for frac in [0.25_f32, 0.5_f32, 0.75_f32] {
-        let y = rect.max.y - rect.height() * frac;
-        painter.line_segment(
-            [Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)],
-            Stroke::new(0.6_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 11)),
-        );
+    // Subtle Task Manager style grid lines (horizontal + vertical)
+    let grid_col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26);
+    for i in 1..4 {
+        let y = rect.min.y + rect.height() * (i as f32 / 4.0_f32);
+        clipped.line_segment([Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)], Stroke::new(1.0_f32, grid_col));
+    }
+    for i in 1..6 {
+        let x = rect.min.x + rect.width() * (i as f32 / 6.0_f32);
+        clipped.line_segment([Pos2::new(x, rect.min.y), Pos2::new(x, rect.max.y)], Stroke::new(1.0_f32, grid_col));
     }
 
     if samples.len() < 2 {
-        let y = rect.max.y - 2.0_f32;
-        painter.line_segment(
-            [Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)],
-            Stroke::new(1.2_f32, with_alpha(color, 110)),
-        );
         return;
     }
-
-    let max_v = max_value.max(1.0_f32);
-    let pad_top = 3.0_f32;
-    let pad_bot = 2.0_f32;
-    let usable_h = (rect.height() - pad_top - pad_bot).max(2.0_f32);
-    let count = samples.len();
-    let step_x = rect.width() / (count - 1) as f32;
-
-    let mut pts = Vec::with_capacity(count);
-    for (i, &val) in samples.iter().enumerate() {
+    let n = samples.len();
+    let step_x = rect.width() / (n - 1) as f32;
+    let mut line_pts = Vec::with_capacity(n);
+    for (i, &v) in samples.iter().enumerate() {
+        let norm = (v / max_v).clamp(0.0_f32, 1.0_f32);
         let x = rect.min.x + i as f32 * step_x;
-        let norm = (val / max_v).clamp(0.0_f32, 1.0_f32);
-        let y = rect.max.y - pad_bot - norm * usable_h;
-        pts.push(Pos2::new(x, y));
+        let y = rect.max.y - norm * (rect.height() - 2.0_f32) - 1.0_f32;
+        line_pts.push(Pos2::new(x, y));
     }
 
-    // Translucent gradient area fill beneath the line
     if fill_alpha > 0 {
-        let mut mesh = Mesh::default();
-        let top_base = with_alpha(color, fill_alpha);
-        let bot_c = with_alpha(color, 0);
-        for pair in pts.windows(2) {
-            let p0 = pair[0];
-            let p1 = pair[1];
-            let b0 = Pos2::new(p0.x, rect.max.y);
-            let b1 = Pos2::new(p1.x, rect.max.y);
-            let base = mesh.vertices.len() as u32;
-            mesh.colored_vertex(p0, top_base);
-            mesh.colored_vertex(p1, top_base);
-            mesh.colored_vertex(b1, bot_c);
-            mesh.colored_vertex(b0, bot_c);
-            mesh.add_triangle(base, base + 1, base + 2);
-            mesh.add_triangle(base, base + 2, base + 3);
+        let mut mesh = egui::Mesh::default();
+        let top_c = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), fill_alpha);
+        let bot_c = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (fill_alpha / 5).max(4));
+        for p in &line_pts {
+            let ti = mesh.vertices.len() as u32;
+            mesh.colored_vertex(*p, top_c);
+            mesh.colored_vertex(Pos2::new(p.x, rect.max.y), bot_c);
+            if ti >= 2 {
+                mesh.add_triangle(ti - 2, ti - 1, ti);
+                mesh.add_triangle(ti - 1, ti + 1, ti);
+            }
         }
-        painter.add(Shape::mesh(mesh));
+        clipped.add(Shape::mesh(mesh));
     }
 
-    // Crisp outer soft glow pass + sharp core line
-    painter.add(Shape::Path(PathShape::line(
-        pts.clone(),
-        Stroke::new(3.0_f32, with_alpha(color, 34)),
-    )));
-    painter.add(Shape::Path(PathShape::line(
-        pts.clone(),
-        Stroke::new(1.5_f32, color),
-    )));
-
-    // Live endpoint dot with glow halo
+    clipped.add(Shape::line(line_pts.clone(), Stroke::new(1.5_f32, color)));
     if show_dot {
-        if let Some(&last) = pts.last() {
-            painter.circle_filled(last, 5.0_f32, with_alpha(color, 44));
-            painter.circle_filled(last, 2.6_f32, Color32::WHITE);
-            painter.circle_stroke(last, 2.6_f32, Stroke::new(1.0_f32, color));
+        if let Some(&last) = line_pts.last() {
+            clipped.circle_filled(last, 2.5_f32, color);
         }
     }
 }
 
-/// Draw a smooth circular ring gauge starting at 12 o'clock.
 pub fn draw_ring_gauge(
-    painter: &Painter,
+    painter: &egui::Painter,
     center: Pos2,
     radius: f32,
     thickness: f32,
@@ -539,162 +331,83 @@ pub fn draw_ring_gauge(
     color: Color32,
     track_color: Color32,
 ) {
-    if radius < 3.0_f32 || thickness < 1.0_f32 {
-        return;
-    }
-    let ratio = ratio.clamp(0.0_f32, 1.0_f32);
+    let r = ratio.clamp(0.0_f32, 1.0_f32);
     painter.circle_stroke(center, radius, Stroke::new(thickness, track_color));
-
-    if ratio <= 0.005_f32 {
+    if r <= 0.005_f32 {
         return;
     }
-    let segments = ((ratio * 44.0_f32).ceil() as usize).max(4);
+    let segs = ((r * 36.0_f32).ceil() as usize).max(2);
     let start = -std::f32::consts::FRAC_PI_2;
-    let sweep = std::f32::consts::TAU * ratio;
-    let mut pts = Vec::with_capacity(segments + 1);
-    for i in 0..=segments {
-        let a = start + sweep * (i as f32 / segments as f32);
-        pts.push(Pos2::new(
-            center.x + a.cos() * radius,
-            center.y + a.sin() * radius,
-        ));
+    let sweep = r * std::f32::consts::TAU;
+    let mut pts = Vec::with_capacity(segs + 1);
+    for i in 0..=segs {
+        let a = start + sweep * (i as f32 / segs as f32);
+        pts.push(Pos2::new(center.x + a.cos() * radius, center.y + a.sin() * radius));
     }
+    painter.add(Shape::line(pts, Stroke::new(thickness, color)));
+}
 
-    // Soft glow behind arc
-    painter.add(Shape::Path(PathShape::line(
-        pts.clone(),
-        Stroke::new(thickness + 2.4_f32, with_alpha(color, 38)),
-    )));
-    painter.add(Shape::Path(PathShape::line(
-        pts.clone(),
-        Stroke::new(thickness, color),
-    )));
-
-    // Rounded end caps
-    if let Some(&first) = pts.first() {
-        painter.circle_filled(first, thickness * 0.5_f32, color);
-    }
-    if let Some(&last) = pts.last() {
-        painter.circle_filled(last, thickness * 0.5_f32, color);
+pub fn draw_micro_bar(painter: &egui::Painter, rect: Rect, ratio: f32, color: Color32) {
+    let r = ratio.clamp(0.0_f32, 1.0_f32);
+    let cr = CornerRadius::same(2);
+    painter.rect_filled(rect, cr, Color32::from_rgb(52, 52, 58));
+    if r > 0.02_f32 {
+        let h = (rect.height() * r).max(2.0_f32);
+        let fill = Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - h), rect.max);
+        painter.rect_filled(fill, cr, color);
     }
 }
 
-/// Draw a compact micro telemetry bar (auto vertical or horizontal based on aspect ratio).
-pub fn draw_micro_bar(painter: &Painter, rect: Rect, ratio: f32, color: Color32) {
-    let ratio = ratio.clamp(0.0_f32, 1.0_f32);
-    let cr = CornerRadius::same((rect.width().min(rect.height()) * 0.5_f32).round().max(1.0_f32) as u8);
-    painter.rect_filled(rect, cr, Color32::from_rgba_unmultiplied(255, 255, 255, 24));
-    if ratio <= 0.01_f32 {
-        return;
-    }
-    let fill_rect = if rect.height() >= rect.width() {
-        let h = (rect.height() * ratio).max(rect.width()).min(rect.height());
-        Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - h), rect.max)
-    } else {
-        let w = (rect.width() * ratio).max(rect.height()).min(rect.width());
-        Rect::from_min_max(rect.min, Pos2::new(rect.min.x + w, rect.max.y))
-    };
-    painter.rect_filled(fill_rect, cr, color);
-}
-
-/// Draw a crisp vector battery icon with dynamic charge level and optional charging bolt.
-pub fn draw_battery_glyph(painter: &Painter, rect: Rect, percent: Option<u8>, charging: bool) {
-    let nub_w = (rect.height() * 0.2_f32).clamp(1.5_f32, 3.0_f32);
-    let body = Rect::from_min_max(
-        rect.min,
-        Pos2::new((rect.max.x - nub_w - 1.0_f32).max(rect.min.x + 8.0_f32), rect.max.y),
+pub fn draw_battery_glyph(painter: &egui::Painter, rect: Rect, percent: Option<u8>, charging: bool) {
+    let body = Rect::from_min_max(rect.min, Pos2::new(rect.max.x - 3.0_f32, rect.max.y));
+    let cap = Rect::from_center_size(
+        Pos2::new(rect.max.x - 1.5_f32, rect.center().y),
+        Vec2::new(2.0_f32, (rect.height() * 0.45_f32).max(4.0_f32)),
     );
-    let nub = Rect::from_center_size(
-        Pos2::new(body.max.x + 1.0_f32 + nub_w * 0.5_f32, body.center().y),
-        Vec2::new(nub_w, body.height() * 0.44_f32),
-    );
-    let stroke_c = Color32::from_rgba_unmultiplied(235, 242, 255, 165);
-    painter.rect_stroke(body, CornerRadius::same(3), Stroke::new(1.0_f32, stroke_c), StrokeKind::Inside);
-    painter.rect_filled(nub, CornerRadius::same(1), stroke_c);
+    let stroke_c = GlassPalette::TEXT_SECONDARY;
+    painter.rect_stroke(body, CornerRadius::same(2), Stroke::new(1.0_f32, stroke_c), StrokeKind::Inside);
+    painter.rect_filled(cap, CornerRadius::same(1), stroke_c);
 
     let pct = percent.unwrap_or(100).min(100);
-    let ratio = pct as f32 / 100.0_f32;
-    let fill_color = if charging {
+    let col = if charging {
         GlassPalette::ACCENT_EMERALD
     } else if pct <= 18 {
         GlassPalette::ACCENT_ROSE
     } else if pct <= 35 {
         GlassPalette::ACCENT_AMBER
     } else {
-        Color32::from_rgb(228, 238, 252)
+        GlassPalette::TEXT_PRIMARY
     };
-
     let inner = body.shrink(2.0_f32);
-    if inner.width() > 2.0_f32 && inner.height() > 2.0_f32 {
-        let fill_w = (inner.width() * ratio).max(1.5_f32);
-        let fill_rect = Rect::from_min_size(inner.min, Vec2::new(fill_w, inner.height()));
-        painter.rect_filled(fill_rect, CornerRadius::same(1), fill_color);
-    }
-
-    if charging {
-        let c = body.center();
-        let bolt = vec![
-            Pos2::new(c.x + 1.2_f32, c.y - body.height() * 0.34_f32),
-            Pos2::new(c.x - 1.8_f32, c.y + 0.4_f32),
-            Pos2::new(c.x + 0.2_f32, c.y + 0.4_f32),
-            Pos2::new(c.x - 1.2_f32, c.y + body.height() * 0.34_f32),
-        ];
-        painter.add(Shape::Path(PathShape::line(
-            bolt,
-            Stroke::new(1.3_f32, Color32::WHITE),
-        )));
-    }
+    let w = (inner.width() * (pct as f32 / 100.0_f32)).max(1.5_f32);
+    painter.rect_filled(Rect::from_min_size(inner.min, Vec2::new(w, inner.height())), CornerRadius::same(1), col);
 }
 
-/// Draw a full-screen dark frosted veil with delicate obsidian radial light pools.
-pub fn draw_frosted_backdrop(painter: &Painter, rect: Rect, darkness: u8, accent: Color32) {
-    painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(6, 9, 15, darkness));
-    // Soft ambient radial pools (subtle depth without neon distraction)
-    let alpha_pool = (darkness as f32 * 0.08_f32).round().clamp(0.0_f32, 26.0_f32) as u8;
-    let r = rect.width().max(rect.height()) * 0.42_f32;
-    painter.circle_filled(
-        Pos2::new(rect.min.x + rect.width() * 0.22_f32, rect.min.y + rect.height() * 0.18_f32),
-        r,
-        with_alpha(accent, alpha_pool),
-    );
-    painter.circle_filled(
-        Pos2::new(rect.max.x - rect.width() * 0.18_f32, rect.max.y - rect.height() * 0.20_f32),
-        r * 0.85_f32,
-        Color32::from_rgba_unmultiplied(129, 140, 248, alpha_pool.saturating_sub(4)),
-    );
+pub fn draw_frosted_backdrop(painter: &egui::Painter, rect: Rect, darkness: u8, _accent: Color32) {
+    painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(16, 16, 20, darkness));
 }
 
-/// Pick a semantic telemetry color for a 0..100 usage percentage.
-#[inline]
-pub fn metric_color(percent: f32, default_accent: Color32) -> Color32 {
-    if percent >= 88.0_f32 {
+pub fn metric_color(percent: f32, normal_color: Color32) -> Color32 {
+    if percent >= 85.0_f32 {
         GlassPalette::ACCENT_ROSE
-    } else if percent >= 68.0_f32 {
+    } else if percent >= 65.0_f32 {
         GlassPalette::ACCENT_AMBER
     } else {
-        default_accent
+        normal_color
     }
 }
 
-/// Apply Win32 DWM dark mode, rounded corners, and Acrylic/Mica backdrop to the eframe window.
 #[cfg(target_os = "windows")]
-pub fn apply_win32_dwm_glass(frame: &eframe::Frame, style: GlassStyle, always_on_top: bool) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+pub fn apply_win32_dwm_glass(frame: &eframe::Frame, style: GlassStyle, borderless: bool) {
+    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
+        DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
         DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_THICKFRAME,
     };
-
-    #[repr(C)]
-    struct DwmMargins {
-        cx_left_width: i32,
-        cx_right_width: i32,
-        cy_top_height: i32,
-        cy_bottom_height: i32,
-    }
 
     let Ok(handle) = frame.window_handle() else {
         return;
@@ -702,62 +415,60 @@ pub fn apply_win32_dwm_glass(frame: &eframe::Frame, style: GlassStyle, always_on
     let RawWindowHandle::Win32(win32) = handle.as_raw() else {
         return;
     };
-    let hwnd = win32.hwnd.get() as *mut core::ffi::c_void;
+    let hwnd = win32.hwnd.get() as HWND;
 
     unsafe {
+        // Immersive dark mode + exact WinRust dark titlebar color (#1B1B1F)
         let dark: i32 = 1;
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            &dark as *const i32 as *const _,
+            &dark as *const _ as *const _,
             std::mem::size_of::<i32>() as u32,
+        );
+        // COLORREF is 0x00BBGGRR
+        let caption: u32 = 0x001F_1B1B;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR as u32,
+            &caption as *const _ as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let text_col: u32 = 0x00F2_EEEC;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR as u32,
+            &text_col as *const _ as *const _,
+            std::mem::size_of::<u32>() as u32,
         );
 
         let corner: i32 = 2; // DWMWCP_ROUND
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            &corner as *const i32 as *const _,
+            &corner as *const _ as *const _,
             std::mem::size_of::<i32>() as u32,
         );
 
-        let margins = DwmMargins {
-            cx_left_width: -1,
-            cx_right_width: -1,
-            cy_top_height: -1,
-            cy_bottom_height: -1,
-        };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins as *const DwmMargins as *const _);
-
-        let backdrop: i32 = match style {
-            GlassStyle::ObsidianAcrylic => 3, // DWMSBT_TRANSIENTWINDOW (Acrylic)
-            GlassStyle::MicaDark => 2,        // DWMSBT_MAINWINDOW (Mica)
-            GlassStyle::TabbedMica => 4,      // DWMSBT_TABBEDWINDOW
-            GlassStyle::FrostedSlate => 1,    // DWMSBT_NONE
-        };
+        const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+        let backdrop = style.backdrop_type();
         let _ = DwmSetWindowAttribute(
             hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE as u32,
-            &backdrop as *const i32 as *const _,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop as *const _ as *const _,
             std::mem::size_of::<i32>() as u32,
         );
 
-        let insert_after = if always_on_top {
-            HWND_TOPMOST
+        let mut ws = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if borderless {
+            ws &= !(WS_CAPTION | WS_THICKFRAME);
         } else {
-            HWND_NOTOPMOST
-        };
-        let _ = SetWindowPos(
-            hwnd,
-            insert_after,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
+            ws |= WS_CAPTION | WS_THICKFRAME;
+        }
+        SetWindowLongW(hwnd, GWL_STYLE, ws as i32);
+        SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn apply_win32_dwm_glass(_frame: &eframe::Frame, _style: GlassStyle, _always_on_top: bool) {}
+pub fn apply_win32_dwm_glass(_frame: &eframe::Frame, _style: GlassStyle, _borderless: bool) {}

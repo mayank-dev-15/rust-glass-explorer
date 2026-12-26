@@ -10,7 +10,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows_sys::Win32::UI::Shell::{
-    SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES,
+    SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON,
+    SHGFI_USEFILEATTRIBUTES,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
 
@@ -25,32 +26,45 @@ impl WinIconCache {
         }
     }
 
-    /// Returns a cached Windows shell icon texture for `path` (keyed by extension for regular
-    /// files, or full path for `.exe`/`.lnk`/directories).
+    /// Returns a cached Windows shell icon texture for `path`.
     pub fn get_icon(&mut self, ctx: &Context, path: &Path, is_dir: bool) -> Option<TextureHandle> {
+        self.get_icon_sized(ctx, path, is_dir, false)
+    }
+
+    pub fn get_icon_large(&mut self, ctx: &Context, path: &Path, is_dir: bool) -> Option<TextureHandle> {
+        self.get_icon_sized(ctx, path, is_dir, true)
+    }
+
+    fn get_icon_sized(
+        &mut self,
+        ctx: &Context,
+        path: &Path,
+        is_dir: bool,
+        large: bool,
+    ) -> Option<TextureHandle> {
         let ext = path
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
 
+        let sz_tag = if large { "L" } else { "S" };
         let key = if is_dir {
-            "__dir__".to_string()
+            format!("{sz_tag}:__dir__")
         } else if ext == "exe" || ext == "lnk" || ext == "ico" || ext.is_empty() {
-            path.to_string_lossy().to_lowercase()
+            format!("{sz_tag}:{}", path.to_string_lossy().to_lowercase())
         } else {
-            format!(".{ext}")
+            format!("{sz_tag}:.{ext}")
         };
 
         if let Some(cached) = self.cache.get(&key) {
             return cached.clone();
         }
 
-        // Cap cache size to avoid unbounded GPU texture allocation
-        if self.cache.len() > 512 {
+        if self.cache.len() > 768 {
             self.cache.clear();
         }
 
-        let tex = extract_shell_icon(path, is_dir, &ext).map(|img| {
+        let tex = extract_shell_icon(path, is_dir, &ext, large).map(|img| {
             ctx.load_texture(format!("winicon:{key}"), img, TextureOptions::LINEAR)
         });
         self.cache.insert(key, tex.clone());
@@ -58,11 +72,9 @@ impl WinIconCache {
     }
 }
 
-fn extract_shell_icon(path: &Path, is_dir: bool, ext: &str) -> Option<ColorImage> {
+fn extract_shell_icon(path: &Path, is_dir: bool, ext: &str, large: bool) -> Option<ColorImage> {
     let use_real_path = !is_dir && (ext == "exe" || ext == "lnk" || ext == "ico");
-    let query_str = if is_dir {
-        path.to_string_lossy().to_string()
-    } else if use_real_path {
+    let query_str = if is_dir || use_real_path {
         path.to_string_lossy().to_string()
     } else if ext.is_empty() {
         "file".to_string()
@@ -72,12 +84,13 @@ fn extract_shell_icon(path: &Path, is_dir: bool, ext: &str) -> Option<ColorImage
 
     let wide: Vec<u16> = query_str.encode_utf16().chain(std::iter::once(0)).collect();
     let mut shfi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+    let size_flag = if large { SHGFI_LARGEICON } else { SHGFI_SMALLICON };
     let (attrs, flags) = if is_dir {
-        (FILE_ATTRIBUTE_DIRECTORY, SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES)
+        (FILE_ATTRIBUTE_DIRECTORY, SHGFI_ICON | size_flag | SHGFI_USEFILEATTRIBUTES)
     } else if use_real_path {
-        (0, SHGFI_ICON | SHGFI_SMALLICON)
+        (0, SHGFI_ICON | size_flag)
     } else {
-        (0x80, SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES)
+        (0x80, SHGFI_ICON | size_flag | SHGFI_USEFILEATTRIBUTES)
     };
 
     let ok = unsafe {
@@ -93,14 +106,18 @@ fn extract_shell_icon(path: &Path, is_dir: bool, ext: &str) -> Option<ColorImage
         return None;
     }
 
-    let img = hicon_to_color_image(shfi.hIcon);
+    let dim = if large { 32 } else { 16 };
+    let img = hicon_to_color_image(shfi.hIcon, dim);
     unsafe {
         DestroyIcon(shfi.hIcon);
     }
     img
 }
 
-fn hicon_to_color_image(hicon: windows_sys::Win32::UI::WindowsAndMessaging::HICON) -> Option<ColorImage> {
+fn hicon_to_color_image(
+    hicon: windows_sys::Win32::UI::WindowsAndMessaging::HICON,
+    dim: i32,
+) -> Option<ColorImage> {
     unsafe {
         let mut ii: ICONINFO = std::mem::zeroed();
         if GetIconInfo(hicon, &mut ii) == 0 {
@@ -119,8 +136,8 @@ fn hicon_to_color_image(hicon: windows_sys::Win32::UI::WindowsAndMessaging::HICO
         }
 
         let hdc = CreateCompatibleDC(std::ptr::null_mut());
-        let w = 16i32;
-        let h = 16i32;
+        let w = dim;
+        let h = dim;
         let mut bmi: BITMAPINFO = std::mem::zeroed();
         bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
         bmi.bmiHeader.biWidth = w;

@@ -827,11 +827,8 @@ impl DesktopWidgets {
             egui::UiBuilder::new().max_rect(search_rect.shrink2(Vec2::new(16.0_f32, 8.0_f32))),
             |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(
-                        egui::RichText::new("⌕")
-                            .size(15.0_f32)
-                            .color(GlassPalette::ACCENT_CYAN),
-                    );
+                    let (sr, _) = ui.allocate_exact_size(Vec2::splat(16.0_f32), Sense::hover());
+                    crate::icons::draw_icon(ui.painter(), sr, crate::icons::Icon::Search, GlassPalette::ACCENT_BLUE);
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut self.launchpad_query)
                             .hint_text("Search installed apps...")
@@ -839,7 +836,7 @@ impl DesktopWidgets {
                             .desired_width(search_w - 118.0_f32)
                             .font(egui::FontId::proportional(14.0_f32)),
                     );
-                    if !self.launchpad_query.is_empty() && ui.small_button("✕").clicked() {
+                    if !self.launchpad_query.is_empty() && crate::icons::icon_button(ui, crate::icons::Icon::Close, 20.0_f32, false, "Clear").clicked() {
                         self.launchpad_query.clear();
                     }
                     if ui.small_button("Esc").on_hover_text("Close Launchpad").clicked() {
@@ -1054,7 +1051,8 @@ fn monogram(name: &str) -> String {
         let b = words[1].chars().next().unwrap_or('p');
         format!("{}{}", a.to_uppercase(), b.to_uppercase())
     } else {
-        name.chars().take(2).collect::<String>().to_uppercase()
+        let alnum: String = name.chars().filter(|c| c.is_alphanumeric()).take(2).collect();
+        alnum.to_uppercase()
     }
 }
 
